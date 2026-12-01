@@ -1,9 +1,12 @@
-/// Exact notch geometry table ported from nusa.exe function 0x14008c070 and 0x1400944de.
+use crate::model::mechanics;
+
+/// Notch geometry with concave top-ear flare (`ear` DIP) for Classic mode.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NotchGeom {
     pub w: f32,
     pub h: f32,
     pub radius: f32,
+    pub ear: f32,
 }
 
 impl NotchGeom {
@@ -12,6 +15,7 @@ impl NotchGeom {
             w: self.w + (other.w - self.w) * t,
             h: self.h + (other.h - self.h) * t,
             radius: self.radius + (other.radius - self.radius) * t,
+            ear: self.ear + (other.ear - self.ear) * t,
         }
     }
 
@@ -20,6 +24,7 @@ impl NotchGeom {
             w: (self.w * scale).round(),
             h: (self.h * scale).round(),
             radius: self.radius * scale,
+            ear: self.ear * scale,
         }
     }
 }
@@ -38,13 +43,42 @@ pub enum ExpandedKind {
     Lyrics,
 }
 
-// Exact constants verified in nusa.exe 0x14008c070 & 0x14009a07a..0x14009a084
-pub const GEOM_MINIMAL: NotchGeom = NotchGeom { w: 150.0, h: 30.0, radius: 14.0 };
-pub const GEOM_CLOSED: NotchGeom = NotchGeom { w: 160.0, h: 34.0, radius: 14.0 };
-pub const GEOM_COMPACT_MEDIA: NotchGeom = NotchGeom { w: 316.0, h: 36.0, radius: 16.0 };
-pub const GEOM_COMPACT_HUD: NotchGeom = NotchGeom { w: 310.0, h: 36.0, radius: 16.0 };
-pub const GEOM_EXPANDED_STANDARD: NotchGeom = NotchGeom { w: 520.0, h: 172.0, radius: 30.0 };
-pub const GEOM_EXPANDED_LYRICS: NotchGeom = NotchGeom { w: 520.0, h: 202.0, radius: 30.0 };
+pub const GEOM_MINIMAL: NotchGeom = NotchGeom {
+    w: mechanics::MINIMAL_PILL_W,
+    h: mechanics::MINIMAL_PILL_H,
+    radius: mechanics::COMPACT_RADIUS,
+    ear: 14.0,
+};
+pub const GEOM_CLOSED: NotchGeom = NotchGeom {
+    w: mechanics::CLOSED_PILL_W,
+    h: mechanics::CLOSED_PILL_H,
+    radius: mechanics::COMPACT_RADIUS,
+    ear: 16.0,
+};
+pub const GEOM_COMPACT_MEDIA: NotchGeom = NotchGeom {
+    w: mechanics::ACTIVE_PILL_W,
+    h: mechanics::CLOSED_PILL_H,
+    radius: 15.0,
+    ear: 16.0,
+};
+pub const GEOM_COMPACT_HUD: NotchGeom = NotchGeom {
+    w: 310.0,
+    h: 36.0,
+    radius: 16.0,
+    ear: 16.0,
+};
+pub const GEOM_EXPANDED_STANDARD: NotchGeom = NotchGeom {
+    w: mechanics::EXPANDED_STD_W,
+    h: mechanics::EXPANDED_STD_H,
+    radius: 26.0,
+    ear: 17.0,
+};
+pub const GEOM_EXPANDED_LYRICS: NotchGeom = NotchGeom {
+    w: mechanics::EXPANDED_LYRICS_W,
+    h: mechanics::EXPANDED_LYRICS_H,
+    radius: mechanics::EXPANDED_RADIUS,
+    ear: 17.0,
+};
 
 pub fn compact_geom(kind: CompactKind) -> NotchGeom {
     match kind {
@@ -67,18 +101,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn geometry_matches_mechanics_json() {
-        assert_eq!(compact_geom(CompactKind::Minimal), NotchGeom { w: 150.0, h: 30.0, radius: 14.0 });
-        assert_eq!(compact_geom(CompactKind::Idle), NotchGeom { w: 160.0, h: 34.0, radius: 14.0 });
-        assert_eq!(expanded_geom(ExpandedKind::Standard), NotchGeom { w: 520.0, h: 172.0, radius: 30.0 });
-        assert_eq!(expanded_geom(ExpandedKind::Lyrics), NotchGeom { w: 520.0, h: 202.0, radius: 30.0 });
+    fn geometry_matches_nusa_tokens() {
+        assert_eq!(GEOM_MINIMAL.w, 150.0);
+        assert_eq!(GEOM_MINIMAL.h, 30.0);
+        assert_eq!(GEOM_CLOSED.w, 160.0);
+        assert_eq!(GEOM_CLOSED.h, 34.0);
+        assert_eq!(GEOM_CLOSED.radius, 14.0);
+        assert_eq!(GEOM_EXPANDED_STANDARD.w, 400.0);
+        assert_eq!(GEOM_EXPANDED_STANDARD.h, 180.0);
+        assert_eq!(GEOM_EXPANDED_LYRICS.w, 520.0);
+        assert_eq!(GEOM_EXPANDED_LYRICS.h, 202.0);
+        assert_eq!(GEOM_EXPANDED_LYRICS.radius, 30.0);
     }
 
     #[test]
-    fn lerp_endpoints_exact() {
-        let a = GEOM_CLOSED;
-        let b = GEOM_EXPANDED_LYRICS;
-        assert_eq!(a.lerp(b, 0.0), a);
-        assert_eq!(a.lerp(b, 1.0), b);
+    fn lerp_and_scale_exact() {
+        assert_eq!(GEOM_CLOSED.lerp(GEOM_EXPANDED_LYRICS, 0.0), GEOM_CLOSED);
+        assert_eq!(GEOM_CLOSED.lerp(GEOM_EXPANDED_LYRICS, 1.0), GEOM_EXPANDED_LYRICS);
+        let s115 = GEOM_EXPANDED_LYRICS.scaled(1.15);
+        assert_eq!(s115.w, 598.0);
+        let s150 = GEOM_EXPANDED_LYRICS.scaled(1.50);
+        assert_eq!(s150.w, 780.0);
+        assert_eq!(s150.h, 303.0);
     }
 }

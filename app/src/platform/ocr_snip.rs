@@ -299,7 +299,7 @@ fn run_winrt_ocr_on_bgra(bgra: &[u8], w: i32, h: i32) -> String {
         Ok(raw) => {
             let trimmed = raw.trim().to_string();
             if trimmed.is_empty() {
-                "Area captured — no readable text detected.".into()
+                "Area captured: no readable text detected.".into()
             } else {
                 crate::services::write_clipboard_text(&trimmed);
                 let short: String = trimmed.chars().take(180).collect();

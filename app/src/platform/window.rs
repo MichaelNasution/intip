@@ -21,15 +21,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-/// Base window outer dimensions (DIP) at 100% size_scale — window is NEVER resized during animation.
-/// Width = 644 (max Ask expanded) + 2*SHADOW_PAD; Height = 202 (Lyrics) + SHADOW_PAD + 16.
-/// Scales cleanly when the user selects 115% / 130% / 150% notch size in Settings!
 pub const SHADOW_PAD_DIP: f32 = 24.0;
 
-pub fn fixed_win_size_dip(size_scale: f32) -> (f32, f32) {
-    let sc = size_scale.clamp(0.85, 1.75);
-    let w = (644.0 * sc + SHADOW_PAD_DIP * 2.0).ceil();
-    let h = (202.0 * sc + SHADOW_PAD_DIP + 16.0).ceil();
+/// Fixed window outer dimensions (DIP) for the selected `size_scale` (1.0 .. 1.5).
+/// Window is NEVER resized during open/close animations, only when `size_scale` or DPI changes.
+pub fn fixed_window_dip(scale: f32) -> (f32, f32) {
+    let s = scale.clamp(1.0, 1.6);
+    let w = (560.0 * s + 2.0 * (20.0 * s + SHADOW_PAD_DIP)).round().max(692.0);
+    let h = (202.0 * s + SHADOW_PAD_DIP + 20.0).round().max(242.0);
     (w, h)
 }
 
@@ -39,8 +38,7 @@ pub fn init_dpi_awareness() {
     }
 }
 
-/// Ensures only one live instance of Intip runs at a time (mirrors Local\NusaNotch.SingleInstance).
-/// Returns Some(mutex_handle) if we own the instance, or None if another instance is already running.
+/// Ensures only one live instance of Intip runs at a time.
 pub fn acquire_single_instance() -> Option<HANDLE> {
     let name: Vec<u16> = "Local\\IntipNotch.SingleInstance\0".encode_utf16().collect();
     unsafe {
@@ -169,7 +167,7 @@ pub fn create_fixed_notch_window(
     } else {
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP
     };
-    let (win_w_dip, win_h_dip) = fixed_win_size_dip(size_scale);
+    let (win_w_dip, win_h_dip) = fixed_window_dip(size_scale);
 
     let hwnd = unsafe {
         CreateWindowExW(
@@ -204,7 +202,7 @@ pub fn create_fixed_notch_window(
 }
 
 pub fn position_fixed_window(hwnd: HWND, monitor: MonitorRect, dpi_scale: f32, size_scale: f32) -> (u32, u32) {
-    let (win_w_dip, win_h_dip) = fixed_win_size_dip(size_scale);
+    let (win_w_dip, win_h_dip) = fixed_window_dip(size_scale);
     let px_w = (win_w_dip * dpi_scale).round() as u32;
     let px_h = (win_h_dip * dpi_scale).round() as u32;
     let x = monitor.left + (monitor.width() - px_w as i32) / 2;
@@ -216,8 +214,7 @@ pub fn position_fixed_window(hwnd: HWND, monitor: MonitorRect, dpi_scale: f32, s
 }
 
 /// Applies click-through window region via SetWindowRgn so clicks outside the notch pass straight through.
-/// In Classic mode, top edge stays square and flush with y = 0 (never rounds off top corners);
-/// includes an optional 3.5px top hover strip when closed and a subtle bottom margin for sibling DropShadow.
+/// Accounts for Classic concave top ears (`ear_px`) and optional top hover strip when closed.
 pub fn apply_notch_hit_region(
     hwnd: HWND,
     x_px: i32,
@@ -225,36 +222,44 @@ pub fn apply_notch_hit_region(
     w_px: i32,
     h_px: i32,
     radius_px: i32,
+    ear_px: i32,
     classic: bool,
     classic_top_strip: bool,
     dpi_scale: f32,
 ) {
     unsafe {
         let r = (radius_px * 2).max(2);
-        let top_y = if classic { -radius_px } else { (y_px - 2).max(0) };
-        let pad_side = (3.0 * dpi_scale).round() as i32;
-        let pad_bot = (10.0 * dpi_scale).round() as i32;
+        let top_y = if classic { -radius_px } else { y_px.max(0) };
         let rgn = CreateRoundRectRgn(
-            (x_px - pad_side).max(0),
+            (x_px - 1).max(0),
             top_y,
-            x_px + w_px + pad_side,
-            y_px + h_px + pad_bot,
+            x_px + w_px + 2,
+            y_px + h_px + 2,
             r,
             r,
         );
+        if classic {
+            let ear_h = ear_px.max((8.0 * dpi_scale).round() as i32);
+            let ear_strip = CreateRectRgn(
+                (x_px - ear_px - 2).max(0),
+                0,
+                x_px + w_px + ear_px + 2,
+                ear_h,
+            );
+            let _ = CombineRgn(rgn, rgn, ear_strip, RGN_OR);
+            let _ = DeleteObject(ear_strip);
+        }
         if classic_top_strip {
-            let strip_h = (3.5 * dpi_scale).round() as i32;
-            let extra = (14.0 * dpi_scale).round() as i32;
+            let strip_h = (4.0 * dpi_scale).round() as i32;
+            let extra = (18.0 * dpi_scale).round() as i32;
             let strip = CreateRectRgn((x_px - extra).max(0), 0, x_px + w_px + extra, strip_h.max(2));
             let _ = CombineRgn(rgn, rgn, strip, RGN_OR);
             let _ = DeleteObject(strip);
         }
-        // OS owns `rgn` after SetWindowRgn succeeds
         let _ = SetWindowRgn(hwnd, rgn, true);
     }
 }
 
-/// Clears click region completely when hidden in fullscreen (100% click-through).
 pub fn set_empty_hit_region(hwnd: HWND) {
     unsafe {
         let empty = CreateRectRgn(0, 0, 0, 0);
@@ -268,7 +273,6 @@ pub fn ensure_topmost(hwnd: HWND) {
     }
 }
 
-/// Event-driven foreground hook (replaces 1-second fullscreen polling).
 pub fn install_foreground_hook(
     proc: unsafe extern "system" fn(HWINEVENTHOOK, u32, HWND, i32, i32, u32, u32),
 ) -> HWINEVENTHOOK {
@@ -293,7 +297,6 @@ pub fn uninstall_foreground_hook(hook: HWINEVENTHOOK) {
     }
 }
 
-/// Checks fullscreen via SHQueryUserNotificationState + foreground window rect vs monitor rect.
 pub fn is_fullscreen_active(self_hwnd: HWND, monitor: MonitorRect) -> bool {
     unsafe {
         if let Ok(state) = SHQueryUserNotificationState() {

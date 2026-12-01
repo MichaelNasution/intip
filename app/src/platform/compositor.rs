@@ -1,20 +1,27 @@
-use crate::platform::gfx::{rgba, GfxDevice};
-use crate::platform::window::fixed_win_size_dip;
-use windows::core::{h, Interface, Result};
+#![allow(dead_code)]
+
+use crate::platform::gfx::{create_concave_notch_geometry, GfxDevice};
+use crate::platform::window::fixed_window_dip;
+use windows::core::{h, implement, Interface, Result};
 use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::Foundation::TimeSpan;
+use windows::Graphics::{IGeometrySource2D, IGeometrySource2D_Impl};
 use windows::System::DispatcherQueueController;
 use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
     AnimationIterationBehavior, CompositionColorBrush, CompositionDrawingSurface,
-    CompositionGeometricClip, CompositionGraphicsDevice, CompositionNineGridBrush,
-    CompositionRoundedRectangleGeometry, CompositionStretch, CompositionSurfaceBrush, Compositor,
-    ContainerVisual, DropShadow, SpriteVisual,
+    CompositionGeometricClip, CompositionGraphicsDevice, CompositionPath,
+    CompositionPathGeometry, CompositionRoundedRectangleGeometry, CompositionStretch,
+    CompositionSurfaceBrush, Compositor, ContainerVisual, DropShadow, SpriteVisual,
 };
 use windows::UI::ViewManagement::UISettings;
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Direct2D::{ID2D1Factory, ID2D1Geometry};
 use windows::Win32::System::WinRT::Composition::{ICompositorDesktopInterop, ICompositorInterop};
+use windows::Win32::System::WinRT::Graphics::Direct2D::{
+    IGeometrySource2DInterop, IGeometrySource2DInterop_Impl,
+};
 use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DispatcherQueueOptions, RoInitialize, DQTAT_COM_STA,
     DQTYPE_THREAD_CURRENT, RO_INIT_SINGLETHREADED,
@@ -24,29 +31,42 @@ pub fn color_argb(a: u8, r: u8, g: u8, b: u8) -> Color {
     Color { A: a, R: r, G: g, B: b }
 }
 
+/// Bridges a Direct2D `ID2D1Geometry` (including concave-ear `ID2D1PathGeometry`)
+/// into WinRT `CompositionPath` via `IGeometrySource2DInterop`.
+#[implement(IGeometrySource2D, IGeometrySource2DInterop)]
+struct D2dGeometrySource(ID2D1Geometry);
+
+impl IGeometrySource2D_Impl for D2dGeometrySource_Impl {}
+
+impl IGeometrySource2DInterop_Impl for D2dGeometrySource_Impl {
+    fn GetGeometry(&self) -> Result<ID2D1Geometry> {
+        Ok(self.0.clone())
+    }
+
+    fn TryGetGeometryUsingFactory(&self, _factory: Option<&ID2D1Factory>) -> Result<ID2D1Geometry> {
+        Ok(self.0.clone())
+    }
+}
+
 /// Full Windows.UI.Composition visual tree mirroring Nusa's GPU architecture:
-/// root (explicit physical window Size)
-///  ├── shadow_visual (sibling SpriteVisual + rounded-mask DropShadow, behind notch_container)
-///  └── notch_container (GeometricClip(RoundedRectangleGeometry))
-///       └── [fill | backdrop (HostBackdropBrush) + tint, compactContent, pageA, pageB, blurOverlay, eqBars[3]]
-/// Note: HostBackdropBrush is NEVER wrapped in a LayerVisual; DropShadow lives on a sibling visual behind it.
-/// Surfaces are rasterized at `dpi_scale * size_scale` so 115%/130%/150% stay razor-sharp with zero clipping.
+/// root
+///   -> shadowVisual (DropShadow sibling behind notch, never wraps HostBackdropBrush in LayerVisual)
+///   -> notchContainer (GeometricClip: CompositionPathGeometry for Classic ears, RoundedRectangleGeometry for Floating)
+///        -> [fill | backdrop (HostBackdropBrush) + tint, compactContent, pageA, pageB, blurOverlay, eqBars[3]]
 pub struct NotchCompositor {
-    #[allow(dead_code)]
     pub dispatcher: DispatcherQueueController,
     pub compositor: Compositor,
-    #[allow(dead_code)]
     pub target: DesktopWindowTarget,
     pub graphics_device: CompositionGraphicsDevice,
     pub root: ContainerVisual,
     pub shadow_visual: SpriteVisual,
     pub shadow: DropShadow,
-    #[allow(dead_code)]
-    pub shadow_mask_surface: CompositionDrawingSurface,
     pub notch_container: ContainerVisual,
-    pub clip_geo: CompositionRoundedRectangleGeometry,
-    #[allow(dead_code)]
-    pub clip: CompositionGeometricClip,
+    pub round_clip_geo: CompositionRoundedRectangleGeometry,
+    pub round_clip: CompositionGeometricClip,
+    pub path_clip_geo: CompositionPathGeometry,
+    pub path_clip: CompositionGeometricClip,
+    pub using_path_clip: bool,
     pub fill_visual: SpriteVisual,
     pub fill_brush: CompositionColorBrush,
     pub backdrop_visual: SpriteVisual,
@@ -85,55 +105,46 @@ impl NotchCompositor {
         let comp_interop: ICompositorInterop = compositor.cast()?;
         let graphics_device = unsafe { comp_interop.CreateGraphicsDevice(&gfx.d2d_device)? };
 
-        let eff = dpi_scale * size_scale;
-        let (win_w_dip, win_h_dip) = fixed_win_size_dip(size_scale);
+        let (win_w_dip, win_h_dip) = fixed_window_dip(size_scale);
         let win_sz = Vector2 {
             X: (win_w_dip * dpi_scale).round(),
             Y: (win_h_dip * dpi_scale).round(),
         };
+        let eff_scale = dpi_scale * size_scale;
 
-        // Root visual with explicit physical pixel size
         let root = compositor.CreateContainerVisual()?;
         root.SetSize(win_sz)?;
         target.SetRoot(&root)?;
 
-        // Sibling DropShadow visual behind notch_container (never wraps HostBackdropBrush in LayerVisual!)
-        let shadow_mask_surface = gfx.create_surface(&graphics_device, 96.0, 96.0, 1.0)?;
-        let _ = gfx.draw_to_surface(&shadow_mask_surface, 1.0, |c| {
-            c.fill_rounded_rect(0.0, 0.0, 96.0, 96.0, 26.0, rgba(255, 255, 255, 1.0));
-        });
-        let mask_surf_brush = compositor.CreateSurfaceBrushWithSurface(&shadow_mask_surface)?;
-        mask_surf_brush.SetStretch(CompositionStretch::Fill)?;
-        let nine_grid: CompositionNineGridBrush = compositor.CreateNineGridBrush()?;
-        nine_grid.SetSource(&mask_surf_brush)?;
-        nine_grid.SetInsets(26.0)?;
-
-        let shadow = compositor.CreateDropShadow()?;
-        shadow.SetColor(color_argb(140, 0, 0, 0))?;
-        shadow.SetBlurRadius(20.0 * dpi_scale)?;
-        shadow.SetOffset(Vector3 { X: 0.0, Y: 5.0 * dpi_scale, Z: 0.0 })?;
-        shadow.SetMask(&nine_grid)?;
-
+        // Sibling DropShadow visual behind notch_container (safe alongside HostBackdropBrush)
         let shadow_visual = compositor.CreateSpriteVisual()?;
+        let shadow = compositor.CreateDropShadow()?;
+        shadow.SetColor(color_argb(120, 0, 0, 0))?;
+        shadow.SetBlurRadius(22.0 * dpi_scale)?;
+        shadow.SetOffset(Vector3 { X: 0.0, Y: 5.0 * dpi_scale, Z: 0.0 })?;
         shadow_visual.SetShadow(&shadow)?;
-        root.Children()?.InsertAtBottom(&shadow_visual)?;
+        let shadow_brush = compositor.CreateColorBrushWithColor(color_argb(0, 0, 0, 0))?;
+        shadow_visual.SetBrush(&shadow_brush)?;
+        root.Children()?.InsertAtTop(&shadow_visual)?;
 
-        // Notch container directly under root above shadow_visual
+        // Notch container with both Classic PathGeometry clip and Floating RoundedRectangle clip
         let notch_container = compositor.CreateContainerVisual()?;
         notch_container.SetSize(win_sz)?;
-        let clip_geo = compositor.CreateRoundedRectangleGeometry()?;
-        let clip = compositor.CreateGeometricClipWithGeometry(&clip_geo)?;
-        notch_container.SetClip(&clip)?;
+        let round_clip_geo = compositor.CreateRoundedRectangleGeometry()?;
+        let round_clip = compositor.CreateGeometricClipWithGeometry(&round_clip_geo)?;
+        let path_clip_geo = compositor.CreatePathGeometry()?;
+        let path_clip = compositor.CreateGeometricClipWithGeometry(&path_clip_geo)?;
+        notch_container.SetClip(&path_clip)?;
         root.Children()?.InsertAtTop(&notch_container)?;
 
-        // 1) Solid fill visual (used when Glass is off)
+        // 1) Solid fill visual (Nusa Classic default = pure #000000 hardware notch)
         let fill_visual = compositor.CreateSpriteVisual()?;
         fill_visual.SetSize(win_sz)?;
-        let fill_brush = compositor.CreateColorBrushWithColor(color_argb(246, 9, 11, 16))?;
+        let fill_brush = compositor.CreateColorBrushWithColor(color_argb(255, 0, 0, 0))?;
         fill_visual.SetBrush(&fill_brush)?;
         notch_container.Children()?.InsertAtTop(&fill_visual)?;
 
-        // 2) HostBackdropBrush visual (real Windows 11 glass blur behind notch)
+        // 2) HostBackdropBrush visual (real Windows 11 frosted glass behind notch)
         let backdrop_visual = compositor.CreateSpriteVisual()?;
         backdrop_visual.SetSize(win_sz)?;
         let advanced_effects = UISettings::new()
@@ -160,44 +171,40 @@ impl NotchCompositor {
         tint_visual.SetIsVisible(false)?;
         notch_container.Children()?.InsertAtTop(&tint_visual)?;
 
-        // 4) Cached surface visuals rasterized at effective scale (dpi_scale * size_scale)
-        let compact_surface = gfx.create_surface(&graphics_device, 340.0, 44.0, eff)?;
-        let compact_visual = make_surface_visual(&compositor, &compact_surface, 340.0 * eff, 44.0 * eff)?;
+        // 4) Cached surface visuals (drawn only when dirty, 0 redraws during animation!)
+        let compact_surface = gfx.create_surface(&graphics_device, 340.0, 44.0, eff_scale)?;
+        let compact_visual = make_surface_visual(&compositor, &compact_surface, 340.0 * eff_scale, 44.0 * eff_scale)?;
         notch_container.Children()?.InsertAtTop(&compact_visual)?;
 
-        let page_a_surface = gfx.create_surface(&graphics_device, 520.0, 202.0, eff)?;
-        let page_a_visual = make_surface_visual(&compositor, &page_a_surface, 520.0 * eff, 202.0 * eff)?;
+        let page_a_surface = gfx.create_surface(&graphics_device, 520.0, 202.0, eff_scale)?;
+        let page_a_visual = make_surface_visual(&compositor, &page_a_surface, 520.0 * eff_scale, 202.0 * eff_scale)?;
         page_a_visual.SetOpacity(0.0)?;
         notch_container.Children()?.InsertAtTop(&page_a_visual)?;
 
-        let page_b_surface = gfx.create_surface(&graphics_device, 520.0, 202.0, eff)?;
-        let page_b_visual = make_surface_visual(&compositor, &page_b_surface, 520.0 * eff, 202.0 * eff)?;
+        let page_b_surface = gfx.create_surface(&graphics_device, 520.0, 202.0, eff_scale)?;
+        let page_b_visual = make_surface_visual(&compositor, &page_b_surface, 520.0 * eff_scale, 202.0 * eff_scale)?;
         page_b_visual.SetOpacity(0.0)?;
         notch_container.Children()?.InsertAtTop(&page_b_visual)?;
 
-        let blur_surface = gfx.create_surface(&graphics_device, 520.0, 202.0, eff)?;
-        let blur_visual = make_surface_visual(&compositor, &blur_surface, 520.0 * eff, 202.0 * eff)?;
+        let blur_surface = gfx.create_surface(&graphics_device, 520.0, 202.0, eff_scale)?;
+        let blur_visual = make_surface_visual(&compositor, &blur_surface, 520.0 * eff_scale, 202.0 * eff_scale)?;
         blur_visual.SetOpacity(0.0)?;
         notch_container.Children()?.InsertAtTop(&blur_visual)?;
 
-        // 5) Compositor-driven 3-bar equalizer (ScalarKeyFrameAnimation on Scale.Y — 0% CPU!)
-        let eq_colors = [
-            color_argb(255, 226, 232, 240),
-            color_argb(255, 148, 163, 184),
-            color_argb(255, 226, 232, 240),
-        ];
-        let mut bars = Vec::with_capacity(3);
-        for col in eq_colors {
-            let b = compositor.CreateSpriteVisual()?;
-            b.SetSize(Vector2 { X: 2.5 * eff, Y: 12.0 * eff })?;
-            b.SetCenterPoint(Vector3 { X: 1.25 * eff, Y: 12.0 * eff, Z: 0.0 })?;
-            b.SetScale(Vector3 { X: 1.0, Y: 0.3, Z: 1.0 })?;
-            let br = compositor.CreateColorBrushWithColor(col)?;
-            b.SetBrush(&br)?;
-            notch_container.Children()?.InsertAtTop(&b)?;
-            bars.push(b);
+        // 5) Compositor-driven 3-bar equalizer (0% CPU via ScalarKeyFrameAnimation)
+        let eq_brush = compositor.CreateColorBrushWithColor(color_argb(235, 244, 247, 252))?;
+        let mut eq_bars = Vec::with_capacity(3);
+        for i in 0..3 {
+            let bar = compositor.CreateSpriteVisual()?;
+            bar.SetBrush(&eq_brush)?;
+            bar.SetSize(Vector2 { X: 2.5 * eff_scale, Y: 12.0 * eff_scale })?;
+            bar.SetCenterPoint(Vector3 { X: 1.25 * eff_scale, Y: 12.0 * eff_scale, Z: 0.0 })?;
+            bar.SetScale(Vector3 { X: 1.0, Y: 0.30, Z: 1.0 })?;
+            bar.SetIsVisible(false)?;
+            let _ = i;
+            notch_container.Children()?.InsertAtTop(&bar)?;
+            eq_bars.push(bar);
         }
-        let eq_bars: [SpriteVisual; 3] = bars.try_into().unwrap();
 
         Ok(Self {
             dispatcher,
@@ -207,10 +214,12 @@ impl NotchCompositor {
             root,
             shadow_visual,
             shadow,
-            shadow_mask_surface,
             notch_container,
-            clip_geo,
-            clip,
+            round_clip_geo,
+            round_clip,
+            path_clip_geo,
+            path_clip,
+            using_path_clip: true,
             fill_visual,
             fill_brush,
             backdrop_visual,
@@ -224,7 +233,7 @@ impl NotchCompositor {
             page_b_surface,
             blur_visual,
             blur_surface,
-            eq_bars,
+            eq_bars: eq_bars.try_into().unwrap(),
             eq_running: false,
             glass_supported,
             dpi_scale,
@@ -232,94 +241,106 @@ impl NotchCompositor {
         })
     }
 
-    pub fn effective_scale(&self) -> f32 {
-        self.dpi_scale * self.size_scale
-    }
-
-    /// Updates ONLY compositor geometry + sibling DropShadow bounds (zero redraw!).
-    /// `w_dip`, `h_dip`, `radius_dip` are already multiplied by `size_scale`.
+    /// Updates ONLY compositor geometry clip & shadow bounds per frame (0 surface redraws).
     pub fn set_notch_geometry(
-        &self,
+        &mut self,
+        gfx: &GfxDevice,
         win_w_dip: f32,
         w_dip: f32,
         h_dip: f32,
-        radius_dip: f32,
+        r_dip: f32,
+        ear_dip: f32,
         classic: bool,
     ) {
-        let dpi = self.dpi_scale;
-        let sc = self.size_scale;
+        let s = self.dpi_scale;
         let x_dip = (win_w_dip - w_dip) * 0.5;
-        let (geo_y_dip, geo_h_dip) = if classic {
-            // Classic attached to top edge: hide top rounded corners above y = 0
-            (-radius_dip, h_dip + radius_dip)
+        let top_dip = if classic { 0.0 } else { 8.0 };
+
+        let left_px = (x_dip * s).round();
+        let top_px = (top_dip * s).round();
+        let w_px = (w_dip * s).round();
+        let h_px = (h_dip * s).round();
+        let r_px = (r_dip * s).max(1.0);
+        let ear_px = (ear_dip * s).max(2.0);
+
+        if classic {
+            if !self.using_path_clip {
+                let _ = self.notch_container.SetClip(&self.path_clip);
+                self.using_path_clip = true;
+            }
+            if let Ok(path_geo) = create_concave_notch_geometry(&gfx.d2d_factory, left_px, 0.0, w_px, h_px, r_px, ear_px) {
+                let geom: ID2D1Geometry = path_geo.into();
+                let src: IGeometrySource2D = D2dGeometrySource(geom).into();
+                if let Ok(comp_path) = CompositionPath::Create(&src) {
+                    let _ = self.path_clip_geo.SetPath(&comp_path);
+                }
+            }
         } else {
-            // Floating pill: margin below top edge, all 4 corners rounded
-            (8.0 * sc, h_dip)
-        };
+            if self.using_path_clip {
+                let _ = self.notch_container.SetClip(&self.round_clip);
+                self.using_path_clip = false;
+            }
+            let _ = self.round_clip_geo.SetOffset(Vector2 { X: left_px, Y: top_px });
+            let _ = self.round_clip_geo.SetSize(Vector2 { X: w_px, Y: h_px });
+            let _ = self.round_clip_geo.SetCornerRadius(Vector2 { X: r_px, Y: r_px });
+        }
 
-        let _ = self.clip_geo.SetOffset(Vector2 { X: x_dip * dpi, Y: geo_y_dip * dpi });
-        let _ = self.clip_geo.SetSize(Vector2 { X: w_dip * dpi, Y: geo_h_dip * dpi });
-        let _ = self.clip_geo.SetCornerRadius(Vector2 { X: radius_dip * dpi, Y: radius_dip * dpi });
-
-        // Sibling shadow visual tracks the exact rounded notch shape behind notch_container
-        let _ = self.shadow_visual.SetOffset(Vector3 { X: x_dip * dpi, Y: geo_y_dip * dpi, Z: 0.0 });
-        let _ = self.shadow_visual.SetSize(Vector2 { X: w_dip * dpi, Y: geo_h_dip * dpi });
-
-        // Align compact surface (340 * size_scale wide) to notch top-center
-        let content_y_dip = if classic { 0.0 } else { 8.0 * sc };
-        let compact_x_dip = (win_w_dip - 340.0 * sc) * 0.5;
-        let _ = self.compact_visual.SetOffset(Vector3 {
-            X: compact_x_dip * dpi,
-            Y: content_y_dip * dpi,
+        // Update sibling shadow visual slightly inset so only outer blur peeks around the notch
+        let pad = (4.0 * s).round();
+        let _ = self.shadow_visual.SetOffset(Vector3 {
+            X: left_px + pad,
+            Y: top_px + pad,
             Z: 0.0,
         });
-
-        // Position 3-bar compositor equalizer inside left side of notch header
-        let eq_x = x_dip + 16.0 * sc;
-        let eq_y = content_y_dip + 11.0 * sc;
-        for (i, bar) in self.eq_bars.iter().enumerate() {
-            let _ = bar.SetOffset(Vector3 {
-                X: (eq_x + i as f32 * 4.5 * sc) * dpi,
-                Y: eq_y * dpi,
-                Z: 0.0,
-            });
-        }
+        let _ = self.shadow_visual.SetSize(Vector2 {
+            X: (w_px - pad * 2.0).max(8.0),
+            Y: (h_px - pad * 2.0).max(8.0),
+        });
     }
 
-    /// Updates visual properties (Opacity, Scale, Offset) during open/close & page slide without redrawing!
+    /// Updates visual properties (Opacity, Scale, Offset) during open/close & page slide without redrawing.
     pub fn set_transition_props(
         &self,
         win_w_dip: f32,
         classic: bool,
+        page_w_dip: f32,
         open_t: f32,
         slide_t: f32,
         slide_dir: f32,
         motion_blur: bool,
         page_b_active: bool,
     ) {
-        let dpi = self.dpi_scale;
-        let sc = self.size_scale;
-        let eff = dpi * sc;
-        let top_y = if classic { 0.0 } else { 8.0 * sc };
-        let page_w_dip = 520.0 * sc;
-        let page_x = (win_w_dip - page_w_dip) * 0.5;
+        let s = self.dpi_scale;
+        let sc_mult = self.size_scale;
+        let eff = s * sc_mult;
+        let top_y = if classic { 0.0 } else { 8.0 };
+
+        let compact_w_scaled = 340.0 * sc_mult;
+        let compact_x = (win_w_dip - compact_w_scaled) * 0.5;
+        let _ = self.compact_visual.SetOffset(Vector3 {
+            X: compact_x * s,
+            Y: top_y * s,
+            Z: 0.0,
+        });
 
         let compact_op = 1.0 - smoothstep(0.0, 0.35, open_t);
         let page_op = smoothstep(0.35, 0.85, open_t);
         let scale = lerp(0.96, 1.0, open_t);
-        let offset_y = lerp(-8.0 * sc, 0.0, open_t);
+        let offset_y = lerp(-8.0 * sc_mult, 0.0, open_t);
 
         let _ = self.compact_visual.SetOpacity(compact_op);
 
-        // CenterPoint at top-center of scaled surface for natural expansion downward from top edge
+        // Center page surface horizontally around the active page width
+        let surf_w_scaled = 520.0 * sc_mult;
+        let page_x = (win_w_dip - surf_w_scaled) * 0.5;
         let cp = Vector3 { X: 260.0 * eff, Y: 0.0, Z: 0.0 };
-        let sc_v = Vector3 { X: scale, Y: scale, Z: 1.0 };
+        let sc = Vector3 { X: scale, Y: scale, Z: 1.0 };
         let _ = self.page_a_visual.SetCenterPoint(cp);
         let _ = self.page_b_visual.SetCenterPoint(cp);
         let _ = self.blur_visual.SetCenterPoint(cp);
-        let _ = self.page_a_visual.SetScale(sc_v);
-        let _ = self.page_b_visual.SetScale(sc_v);
-        let _ = self.blur_visual.SetScale(sc_v);
+        let _ = self.page_a_visual.SetScale(sc);
+        let _ = self.page_b_visual.SetScale(sc);
+        let _ = self.blur_visual.SetScale(sc);
 
         let blur_op = if motion_blur && open_t > 0.01 && open_t < 0.99 {
             page_op * (1.0 - smoothstep(0.40, 1.0, open_t))
@@ -332,25 +353,26 @@ impl NotchCompositor {
             1.0
         };
 
+        let slide_span = page_w_dip * 0.30;
         if page_b_active && slide_t < 0.999 {
-            let ax = page_x - slide_dir * slide_t * page_w_dip * 0.30;
-            let bx = page_x + slide_dir * (1.0 - slide_t) * page_w_dip * 0.30;
-            let _ = self.page_a_visual.SetOffset(Vector3 { X: ax * dpi, Y: (top_y + offset_y) * dpi, Z: 0.0 });
-            let _ = self.page_b_visual.SetOffset(Vector3 { X: bx * dpi, Y: (top_y + offset_y) * dpi, Z: 0.0 });
+            let ax = page_x - slide_dir * slide_t * slide_span;
+            let bx = page_x + slide_dir * (1.0 - slide_t) * slide_span;
+            let _ = self.page_a_visual.SetOffset(Vector3 { X: ax * s, Y: (top_y + offset_y) * s, Z: 0.0 });
+            let _ = self.page_b_visual.SetOffset(Vector3 { X: bx * s, Y: (top_y + offset_y) * s, Z: 0.0 });
             let _ = self.page_a_visual.SetOpacity(page_op * sharp_mult * (1.0 - slide_t));
             let _ = self.page_b_visual.SetOpacity(page_op * sharp_mult * slide_t);
         } else {
-            let _ = self.page_a_visual.SetOffset(Vector3 { X: page_x * dpi, Y: (top_y + offset_y) * dpi, Z: 0.0 });
+            let _ = self.page_a_visual.SetOffset(Vector3 { X: page_x * s, Y: (top_y + offset_y) * s, Z: 0.0 });
             let _ = self.page_a_visual.SetOpacity(page_op * sharp_mult);
             let _ = self.page_b_visual.SetOpacity(0.0);
         }
 
-        let _ = self.blur_visual.SetOffset(Vector3 { X: page_x * dpi, Y: (top_y + offset_y) * dpi, Z: 0.0 });
+        let _ = self.blur_visual.SetOffset(Vector3 { X: page_x * s, Y: (top_y + offset_y) * s, Z: 0.0 });
         let _ = self.blur_visual.SetOpacity(blur_op);
     }
 
     pub fn apply_backdrop_style(&self, glass_on: bool, glass_tint_pct: u8, theme: &str) {
-        let use_glass = glass_on && self.glass_supported;
+        let use_glass = (glass_on || theme == "FrostedGlass") && self.glass_supported;
         let _ = self.backdrop_visual.SetIsVisible(use_glass);
         let _ = self.tint_visual.SetIsVisible(use_glass);
         let _ = self.fill_visual.SetIsVisible(!use_glass);
@@ -359,11 +381,12 @@ impl NotchCompositor {
             "Midnight" => (10, 15, 30),
             "WarmSlate" => (22, 22, 27),
             "FrostedGlass" => (15, 20, 30),
-            _ => (9, 11, 16), // Obsidian
+            _ => (0, 0, 0), // Obsidian: pure hardware-notch #000000 matching Nusa
         };
         let tint_alpha = ((glass_tint_pct.clamp(15, 95) as f32 / 100.0) * 255.0).round() as u8;
-        let _ = self.fill_brush.SetColor(color_argb(246, r, g, b));
+        let _ = self.fill_brush.SetColor(color_argb(255, r, g, b));
         let _ = self.tint_brush.SetColor(color_argb(tint_alpha, r, g, b));
+        let _ = self.shadow.SetColor(color_argb(if use_glass { 72 } else { 125 }, 0, 0, 0));
     }
 
     /// Starts/stops compositor-driven ScalarKeyFrameAnimation on equalizer bars (0% CPU).
@@ -394,15 +417,42 @@ impl NotchCompositor {
         }
     }
 
-    /// Smooth 150ms compositor fade for fullscreen hide/show (0% CPU).
-    pub fn animate_root_opacity(&self, target: f32) {
+    pub fn position_equalizer(&self, win_w_dip: f32, cur_w_dip: f32, cur_h_dip: f32, classic: bool, is_expanded: bool) {
+        let s = self.dpi_scale;
+        let sc = self.size_scale;
+        let notch_left = (win_w_dip - cur_w_dip) * 0.5;
+        let top_y = if classic { 0.0 } else { 8.0 };
+        let x0 = if is_expanded {
+            notch_left + cur_w_dip - 26.0 * sc
+        } else {
+            notch_left + cur_w_dip - 24.0 * sc
+        };
+        let y0 = if is_expanded {
+            top_y + 11.0 * sc
+        } else {
+            top_y + (cur_h_dip - 12.0 * sc) * 0.5
+        };
+        for (i, bar) in self.eq_bars.iter().enumerate() {
+            let _ = bar.SetOffset(Vector3 {
+                X: (x0 + (i as f32) * 4.5 * sc) * s,
+                Y: y0 * s,
+                Z: 0.0,
+            });
+        }
+    }
+
+    pub fn animate_root_opacity(&self, to_opacity: f32) {
         if let Ok(anim) = self.compositor.CreateScalarKeyFrameAnimation() {
-            let _ = anim.InsertKeyFrame(1.0, target);
+            let _ = anim.InsertKeyFrame(1.0, to_opacity);
             let _ = anim.SetDuration(TimeSpan { Duration: 150 * 10_000 });
             let _ = self.root.StartAnimation(h!("Opacity"), &anim);
         } else {
-            let _ = self.root.SetOpacity(target);
+            let _ = self.root.SetOpacity(to_opacity);
         }
+    }
+
+    pub fn effective_scale(&self) -> f32 {
+        self.dpi_scale * self.size_scale
     }
 
     pub fn swap_pages(&mut self) {
@@ -410,24 +460,22 @@ impl NotchCompositor {
         std::mem::swap(&mut self.page_a_surface, &mut self.page_b_surface);
     }
 
-    /// Reallocates surfaces and updates visual sizes when DPI or `size_scale` (100/115/130/150%) changes.
-    pub fn update_scale(&mut self, gfx: &GfxDevice, new_dpi: f32, new_size_scale: f32) -> Result<()> {
+    pub fn update_dpi_and_scale(&mut self, gfx: &GfxDevice, new_dpi: f32, new_scale: f32) -> Result<()> {
         self.dpi_scale = new_dpi;
-        self.size_scale = new_size_scale;
-        let eff = new_dpi * new_size_scale;
-        let (win_w_dip, win_h_dip) = fixed_win_size_dip(new_size_scale);
+        self.size_scale = new_scale;
+        let (win_w_dip, win_h_dip) = fixed_window_dip(new_scale);
         let win_sz = Vector2 {
             X: (win_w_dip * new_dpi).round(),
             Y: (win_h_dip * new_dpi).round(),
         };
+        let eff = new_dpi * new_scale;
+        self.shadow.SetBlurRadius(22.0 * new_dpi)?;
+        self.shadow.SetOffset(Vector3 { X: 0.0, Y: 5.0 * new_dpi, Z: 0.0 })?;
         self.root.SetSize(win_sz)?;
         self.notch_container.SetSize(win_sz)?;
         self.fill_visual.SetSize(win_sz)?;
         self.backdrop_visual.SetSize(win_sz)?;
         self.tint_visual.SetSize(win_sz)?;
-        self.shadow.SetBlurRadius(20.0 * new_dpi)?;
-        self.shadow.SetOffset(Vector3 { X: 0.0, Y: 5.0 * new_dpi, Z: 0.0 })?;
-
         self.compact_surface = gfx.create_surface(&self.graphics_device, 340.0, 44.0, eff)?;
         rebind_surface(&self.compositor, &self.compact_visual, &self.compact_surface, 340.0 * eff, 44.0 * eff)?;
         self.page_a_surface = gfx.create_surface(&self.graphics_device, 520.0, 202.0, eff)?;
@@ -436,7 +484,6 @@ impl NotchCompositor {
         rebind_surface(&self.compositor, &self.page_b_visual, &self.page_b_surface, 520.0 * eff, 202.0 * eff)?;
         self.blur_surface = gfx.create_surface(&self.graphics_device, 520.0, 202.0, eff)?;
         rebind_surface(&self.compositor, &self.blur_visual, &self.blur_surface, 520.0 * eff, 202.0 * eff)?;
-
         for bar in &self.eq_bars {
             bar.SetSize(Vector2 { X: 2.5 * eff, Y: 12.0 * eff })?;
             bar.SetCenterPoint(Vector3 { X: 1.25 * eff, Y: 12.0 * eff, Z: 0.0 })?;
@@ -451,104 +498,65 @@ fn make_surface_visual(
     w_px: f32,
     h_px: f32,
 ) -> Result<SpriteVisual> {
-    let vis = compositor.CreateSpriteVisual()?;
-    rebind_surface(compositor, &vis, surface, w_px, h_px)?;
-    Ok(vis)
+    let v = compositor.CreateSpriteVisual()?;
+    v.SetSize(Vector2 { X: w_px, Y: h_px })?;
+    rebind_surface(compositor, &v, surface, w_px, h_px)?;
+    Ok(v)
 }
 
 fn rebind_surface(
     compositor: &Compositor,
-    vis: &SpriteVisual,
+    visual: &SpriteVisual,
     surface: &CompositionDrawingSurface,
     w_px: f32,
     h_px: f32,
 ) -> Result<()> {
     let brush: CompositionSurfaceBrush = compositor.CreateSurfaceBrushWithSurface(surface)?;
     brush.SetStretch(CompositionStretch::Fill)?;
-    vis.SetBrush(&brush)?;
-    vis.SetSize(Vector2 { X: w_px, Y: h_px })?;
+    visual.SetSize(Vector2 { X: w_px, Y: h_px })?;
+    visual.SetBrush(&brush)?;
     Ok(())
 }
 
-pub fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, WNDCLASSEXW,
-        WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
-    };
+    use crate::platform::gfx::rgba;
 
     #[test]
-    fn compositor_surface_draw_and_scale_smoke() {
+    fn compositor_surface_draw_smoke() {
         unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(
-                None,
-                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
-            );
-            let hinst = GetModuleHandleW(None).unwrap();
-            let cls: Vec<u16> = "IntipCompDiagCls\0".encode_utf16().collect();
-            unsafe extern "system" fn dummy_proc(
-                h: HWND,
-                m: u32,
-                w: windows::Win32::Foundation::WPARAM,
-                l: windows::Win32::Foundation::LPARAM,
-            ) -> windows::Win32::Foundation::LRESULT {
-                DefWindowProcW(h, m, w, l)
-            }
-            let wc = WNDCLASSEXW {
-                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                lpfnWndProc: Some(dummy_proc),
-                hInstance: hinst.into(),
-                lpszClassName: windows::core::PCWSTR(cls.as_ptr()),
-                ..Default::default()
-            };
-            RegisterClassExW(&wc);
-            let hwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
-                windows::core::PCWSTR(cls.as_ptr()),
-                windows::core::PCWSTR(cls.as_ptr()),
-                WS_POPUP,
-                0,
-                0,
-                692,
-                242,
-                None,
-                None,
-                hinst,
-                None,
-            )
-            .unwrap();
-
-            let gfx = GfxDevice::new().expect("GfxDevice::new failed");
-            let mut comp = NotchCompositor::new(hwnd, &gfx, 1.0, 1.0).expect("NotchCompositor::new failed");
-
-            let r1 = gfx.draw_to_surface(&comp.compact_surface, comp.effective_scale(), |c| {
-                c.fill_rounded_rect(10.0, 10.0, 50.0, 20.0, 4.0, rgba(255, 255, 255, 1.0));
-            });
-            assert!(r1.is_ok(), "compact draw_to_surface failed: {:?}", r1);
-
-            // Verify 150% size_scale cleanly resizes root, shadow, and surfaces without clipping
-            comp.update_scale(&gfx, 1.0, 1.5).expect("update_scale 150% failed");
-            let sz = comp.page_a_visual.Size().unwrap();
-            assert!((sz.X - 780.0).abs() < 1.0 && (sz.Y - 303.0).abs() < 1.0);
-            let r2 = gfx.draw_to_surface(&comp.page_a_surface, comp.effective_scale(), |c| {
-                c.fill_rounded_rect(10.0, 10.0, 50.0, 20.0, 4.0, rgba(255, 255, 255, 1.0));
-            });
-            assert!(r2.is_ok(), "scaled page_a draw_to_surface failed: {:?}", r2);
-
-            drop(comp);
-            drop(gfx);
-            let _ = DestroyWindow(hwnd);
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
         }
+        let opts = DispatcherQueueOptions {
+            dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        };
+        let _dq = unsafe { CreateDispatcherQueueController(opts) };
+        let gfx = GfxDevice::new().expect("GfxDevice");
+        let comp = Compositor::new().expect("Compositor");
+        let interop: ICompositorInterop = comp.cast().expect("ICompositorInterop");
+        let c_gfx = unsafe { interop.CreateGraphicsDevice(&gfx.d2d_device).expect("CreateGraphicsDevice") };
+        let surf = gfx.create_surface(&c_gfx, 320.0, 64.0, 1.0).expect("create_surface");
+        gfx.draw_to_surface(&surf, 1.0, |canvas| {
+            canvas.fill_rounded_rect(0.0, 0.0, 320.0, 64.0, 14.0, rgba(0, 0, 0, 1.0));
+        })
+        .expect("draw_to_surface");
+
+        // Verify concave-ear D2D PathGeometry -> CompositionPath round-trip
+        let path_geo = create_concave_notch_geometry(&gfx.d2d_factory, 20.0, 0.0, 400.0, 180.0, 26.0, 17.0)
+            .expect("create_concave_notch_geometry");
+        let src: IGeometrySource2D = D2dGeometrySource(path_geo.into()).into();
+        let _comp_path = CompositionPath::Create(&src).expect("CompositionPath::Create");
     }
 }

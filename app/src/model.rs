@@ -1,5 +1,7 @@
-use chrono::Local;
-use serde::{Deserialize, Serialize};
+#![allow(dead_code)]
+
+use crate::json_mini::JsonValue;
+use crate::time_util::LocalDateTime;
 use std::fs;
 use std::path::PathBuf;
 
@@ -7,24 +9,23 @@ use std::path::PathBuf;
 pub struct PageMeta {
     pub id: &'static str,
     pub title: &'static str,
-    pub glyph: &'static str, // Segoe Fluent Icons / MDL2 glyph (no color emoji!)
     pub description: &'static str,
 }
 
 pub const ALL_PAGES: &[PageMeta] = &[
-    PageMeta { id: "Music", title: "Music", glyph: "\u{E8D6}", description: "Now playing controls, volume, and synced lyrics" },
-    PageMeta { id: "Pomodoro", title: "Pomodoro", glyph: "\u{E916}", description: "Calm focus timer with Focus, Short, and Long breaks" },
-    PageMeta { id: "Water", title: "Water", glyph: "\u{EB42}", description: "Daily hydration progress and gentle drink reminders" },
-    PageMeta { id: "Todo", title: "To-Do", glyph: "\u{E73A}", description: "Clean daily task checklist" },
-    PageMeta { id: "Shelf", title: "Shelf", glyph: "\u{E8B7}", description: "Drag-and-drop file shelf and 50-item clipboard history" },
-    PageMeta { id: "Today", title: "Today", glyph: "\u{E706}", description: "At-a-glance daily greeting, next event, and progress" },
-    PageMeta { id: "Widgets", title: "Widgets", glyph: "\u{F0E2}", description: "Two customizable widgets side-by-side" },
-    PageMeta { id: "Calendar", title: "Calendar", glyph: "\u{E787}", description: "Date overview and upcoming schedule" },
-    PageMeta { id: "Prayer", title: "Prayer", glyph: "\u{E708}", description: "Worldwide offline solar prayer times & countdown" },
-    PageMeta { id: "Tools", title: "Tools", glyph: "\u{E945}", description: "Instant math, currency, units, translation & Smart OCR" },
+    PageMeta { id: "Music", title: "Music", description: "Now playing controls, scrubber, volume, and synced lyrics" },
+    PageMeta { id: "Shelf", title: "Shelf", description: "Drag-and-drop file shelf and clipboard history" },
+    PageMeta { id: "Todo", title: "TodoList", description: "Clean daily task checklist" },
+    PageMeta { id: "Pomodoro", title: "Pomodoro", description: "Calm focus timer with Focus, Short, and Long breaks" },
+    PageMeta { id: "Water", title: "Water", description: "Daily hydration progress and gentle drink reminders" },
+    PageMeta { id: "Today", title: "Today", description: "At-a-glance daily greeting, next event, and progress" },
+    PageMeta { id: "Widgets", title: "Widgets", description: "Two customizable widgets side-by-side" },
+    PageMeta { id: "Calendar", title: "Calendar", description: "Date overview and upcoming schedule" },
+    PageMeta { id: "Prayer", title: "Prayer", description: "Worldwide offline solar prayer times & countdown" },
+    PageMeta { id: "Tools", title: "Tools", description: "Instant math, live currency, units, translation & Smart OCR" },
 ];
 
-pub const DEFAULT_ENABLED_PAGES: &[&str] = &["Music", "Pomodoro", "Water", "Todo", "Shelf"];
+pub const DEFAULT_ENABLED_PAGES: &[&str] = &["Music", "Shelf", "Todo"];
 
 pub const WIDGET_CHOICES: &[&str] = &[
     "Weather",
@@ -44,37 +45,59 @@ pub fn page_meta(id: &str) -> PageMeta {
         .unwrap_or(ALL_PAGES[0])
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+/// Exact geometry & spring physics constants extracted from disassembly of nusa.exe v1.3.1.0
+pub mod mechanics {
+    pub const MINIMAL_PILL_W: f32 = 150.0;
+    pub const MINIMAL_PILL_H: f32 = 30.0;
+    pub const CLOSED_PILL_W: f32 = 160.0;
+    pub const ACTIVE_PILL_W: f32 = 260.0;
+    pub const CLOSED_PILL_H: f32 = 34.0;
+    pub const EXPANDED_STD_W: f32 = 400.0;
+    pub const EXPANDED_STD_H: f32 = 180.0;
+    pub const EXPANDED_LYRICS_W: f32 = 520.0;
+    pub const EXPANDED_LYRICS_H: f32 = 202.0;
+    pub const COMPACT_RADIUS: f32 = 14.0;
+    pub const EXPANDED_RADIUS: f32 = 30.0;
+
+    pub const OPEN_SPRING_K: f32 = 260.0;
+    pub const OPEN_SPRING_C: f32 = 32.2;
+    pub const CLOSE_SPRING_K: f32 = 520.0;
+    pub const CLOSE_SPRING_C: f32 = 45.6;
+    pub const SNAP_SPRING_K: f32 = 700.0;
+    pub const SNAP_SPRING_C: f32 = 52.9;
+    pub const FAST_ANIM_MULT: f32 = 1.35;
+    pub const SETTLE_POS_EPS: f32 = 0.002;
+    pub const SETTLE_VEL_EPS: f32 = 0.05;
+}
+
+#[derive(Debug, Clone)]
 pub struct AppSettings {
-    // General & Appearance (exact defaults from 0x14003ec3f / table 0x1401401c0)
+    pub start_with_windows: bool,
     pub notch_style: String,              // Classic (0), Floating (1)
     pub size_scale: String,               // Auto, 100%, 115%, 130%, 150%
     pub minimal_notch: bool,
-    pub mascot_type: String,              // None, Cat, Ghost, Orb
-    pub show_date_time: bool,             // show_clock = 1
-    pub status_ring_mode: String,         // None, Water, Tasks, Battery
-    pub reminder_sounds: bool,            // sound = 1
-    pub auto_hide_fullscreen: bool,       // hide_fullscreen = 1
+    pub mascot_type: String,              // None, Orb, Cat, Ghost
+    pub show_date_time: bool,
+    pub status_ring_mode: String,         // Water, Tasks, Battery, None
+    pub reminder_sounds: bool,
+    pub auto_hide_fullscreen: bool,
     pub selected_display_index: usize,
-
-    // Selective pages ("IN YOUR NOTCH" vs "HIDDEN")
     pub enabled_pages: Vec<String>,
 
-    // Appearance & motion
-    pub frosted_glass: bool,              // glass = 0 (user-toggleable, HostBackdropBrush)
-    pub glass_tint: u8,                   // 40 (0x28)
+    // Appearance & Motion
+    pub frosted_glass: bool,
+    pub glass_tint: u8,
     pub theme_style: String,              // Obsidian, FrostedGlass, Midnight, WarmSlate
-    pub open_trigger: String,             // Hover (0), Click (1)
-    pub show_page_icons_on_hover: bool,   // page_icons = 1
-    pub animation_speed: String,          // Normal (0), Fast (1 -> dt * 1.35)
-    pub motion_blur: bool,                // motion_blur = 0 (content sharpens as notch opens)
+    pub open_trigger: String,             // Hover, Click
+    pub show_page_icons_on_hover: bool,
+    pub animation_speed: String,          // Normal, Fast
+    pub motion_blur: bool,
 
     // Music & Lyrics
-    pub show_lyrics: bool,                // lyrics = 1
-    pub lyrics_lead_sec: f32,             // 0.0, 0.3, 0.6, 1.0
+    pub show_lyrics: bool,
+    pub lyrics_lead_sec: f32,
 
-    // Widgets (2 slots)
+    // Widgets
     pub left_widget: String,
     pub right_widget: String,
     pub world_clock_city1: String,
@@ -83,22 +106,23 @@ pub struct AppSettings {
     pub countdown_date: String,
 
     // Pomodoro & Water
-    pub pomodoro_work_min: u32,           // 25
-    pub pomodoro_short_min: u32,          // 5
-    pub pomodoro_long_min: u32,           // 15
-    pub water_goal_liters: f32,           // 2.0
-    pub water_bottle_ml: u32,             // 250
-    pub water_consumed_ml: u32,           // 750
+    pub pomodoro_work_min: u32,
+    pub pomodoro_short_min: u32,
+    pub pomodoro_long_min: u32,
+    pub water_goal_liters: f32,
+    pub water_bottle_ml: u32,
+    pub water_consumed_ml: u32,
     pub water_date: String,
-    pub water_reminder_min: u32,          // 45
+    pub water_reminder_min: u32,
     pub water_reminder_enabled: bool,
 
     // To-Do & Calendar
-    pub todo_snooze_min: u32,             // 10
-    pub calendar_week_monday: bool,       // false (Sunday)
+    pub todo_snooze_min: u32,
+    pub calendar_week_monday: bool,
     pub calendar_ics_url: String,
 
     // Prayer
+    pub use_auto_location: bool,
     pub prayer_city: String,
     pub prayer_lat: f64,
     pub prayer_lon: f64,
@@ -107,24 +131,25 @@ pub struct AppSettings {
     pub prayer_alert_10m_before: bool,
     pub prayer_pause_media: bool,
 
-    // Shelf & Clipboard (50 free!)
+    // Shelf & Clipboard
     pub start_with_empty_shelf: bool,
-    pub max_clipboard_items: usize,       // 50
+    pub max_clipboard_items: usize,
     pub remember_clipboard: bool,
 
     // HUD & Notifications
-    pub show_hud_pills: bool,             // notifications = 1
-    pub show_message_preview: bool,       // notification_preview = 0
+    pub show_hud_pills: bool,
+    pub show_message_preview: bool,
     pub hud_caps_lock: bool,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
-        let today = Local::now().format("%Y-%m-%d").to_string();
-        let target_date = (Local::now() + chrono::Duration::days(14))
-            .format("%Y-%m-%d")
-            .to_string();
+        let now = LocalDateTime::now();
+        let today = now.format_iso_date();
+        let (ty, tm, td) = now.add_days(14);
+        let target_date = format!("{:04}-{:02}-{:02}", ty, tm, td);
         Self {
+            start_with_windows: false,
             notch_style: "Classic".into(),
             size_scale: "100%".into(),
             minimal_notch: false,
@@ -148,20 +173,21 @@ impl Default for AppSettings {
             right_widget: "Focus today".into(),
             world_clock_city1: "Tokyo".into(),
             world_clock_city2: "London".into(),
-            countdown_title: "Launch".into(),
+            countdown_title: "Target Date".into(),
             countdown_date: target_date,
             pomodoro_work_min: 25,
             pomodoro_short_min: 5,
             pomodoro_long_min: 15,
             water_goal_liters: 2.0,
             water_bottle_ml: 250,
-            water_consumed_ml: 750,
+            water_consumed_ml: 0,
             water_date: today,
             water_reminder_min: 45,
             water_reminder_enabled: true,
             todo_snooze_min: 10,
             calendar_week_monday: false,
             calendar_ics_url: String::new(),
+            use_auto_location: false,
             prayer_city: "Jakarta".into(),
             prayer_lat: -6.2088,
             prayer_lon: 106.8456,
@@ -208,9 +234,126 @@ impl AppSettings {
         }
         self.enabled_pages = dedup;
     }
+
+    fn to_json(&self) -> JsonValue {
+        JsonValue::Object(vec![
+            ("start_with_windows".into(), JsonValue::Bool(self.start_with_windows)),
+            ("notch_style".into(), JsonValue::Str(self.notch_style.clone())),
+            ("size_scale".into(), JsonValue::Str(self.size_scale.clone())),
+            ("minimal_notch".into(), JsonValue::Bool(self.minimal_notch)),
+            ("mascot_type".into(), JsonValue::Str(self.mascot_type.clone())),
+            ("show_date_time".into(), JsonValue::Bool(self.show_date_time)),
+            ("status_ring_mode".into(), JsonValue::Str(self.status_ring_mode.clone())),
+            ("reminder_sounds".into(), JsonValue::Bool(self.reminder_sounds)),
+            ("auto_hide_fullscreen".into(), JsonValue::Bool(self.auto_hide_fullscreen)),
+            ("selected_display_index".into(), JsonValue::Number(self.selected_display_index as f64)),
+            ("enabled_pages".into(), JsonValue::Array(self.enabled_pages.iter().cloned().map(JsonValue::Str).collect())),
+            ("frosted_glass".into(), JsonValue::Bool(self.frosted_glass)),
+            ("glass_tint".into(), JsonValue::Number(self.glass_tint as f64)),
+            ("theme_style".into(), JsonValue::Str(self.theme_style.clone())),
+            ("open_trigger".into(), JsonValue::Str(self.open_trigger.clone())),
+            ("show_page_icons_on_hover".into(), JsonValue::Bool(self.show_page_icons_on_hover)),
+            ("animation_speed".into(), JsonValue::Str(self.animation_speed.clone())),
+            ("motion_blur".into(), JsonValue::Bool(self.motion_blur)),
+            ("show_lyrics".into(), JsonValue::Bool(self.show_lyrics)),
+            ("lyrics_lead_sec".into(), JsonValue::Number(self.lyrics_lead_sec as f64)),
+            ("left_widget".into(), JsonValue::Str(self.left_widget.clone())),
+            ("right_widget".into(), JsonValue::Str(self.right_widget.clone())),
+            ("world_clock_city1".into(), JsonValue::Str(self.world_clock_city1.clone())),
+            ("world_clock_city2".into(), JsonValue::Str(self.world_clock_city2.clone())),
+            ("countdown_title".into(), JsonValue::Str(self.countdown_title.clone())),
+            ("countdown_date".into(), JsonValue::Str(self.countdown_date.clone())),
+            ("pomodoro_work_min".into(), JsonValue::Number(self.pomodoro_work_min as f64)),
+            ("pomodoro_short_min".into(), JsonValue::Number(self.pomodoro_short_min as f64)),
+            ("pomodoro_long_min".into(), JsonValue::Number(self.pomodoro_long_min as f64)),
+            ("water_goal_liters".into(), JsonValue::Number(self.water_goal_liters as f64)),
+            ("water_bottle_ml".into(), JsonValue::Number(self.water_bottle_ml as f64)),
+            ("water_consumed_ml".into(), JsonValue::Number(self.water_consumed_ml as f64)),
+            ("water_date".into(), JsonValue::Str(self.water_date.clone())),
+            ("water_reminder_min".into(), JsonValue::Number(self.water_reminder_min as f64)),
+            ("water_reminder_enabled".into(), JsonValue::Bool(self.water_reminder_enabled)),
+            ("todo_snooze_min".into(), JsonValue::Number(self.todo_snooze_min as f64)),
+            ("calendar_week_monday".into(), JsonValue::Bool(self.calendar_week_monday)),
+            ("calendar_ics_url".into(), JsonValue::Str(self.calendar_ics_url.clone())),
+            ("use_auto_location".into(), JsonValue::Bool(self.use_auto_location)),
+            ("prayer_city".into(), JsonValue::Str(self.prayer_city.clone())),
+            ("prayer_lat".into(), JsonValue::Number(self.prayer_lat)),
+            ("prayer_lon".into(), JsonValue::Number(self.prayer_lon)),
+            ("prayer_method".into(), JsonValue::Str(self.prayer_method.clone())),
+            ("prayer_alert_at_time".into(), JsonValue::Bool(self.prayer_alert_at_time)),
+            ("prayer_alert_10m_before".into(), JsonValue::Bool(self.prayer_alert_10m_before)),
+            ("prayer_pause_media".into(), JsonValue::Bool(self.prayer_pause_media)),
+            ("start_with_empty_shelf".into(), JsonValue::Bool(self.start_with_empty_shelf)),
+            ("max_clipboard_items".into(), JsonValue::Number(self.max_clipboard_items as f64)),
+            ("remember_clipboard".into(), JsonValue::Bool(self.remember_clipboard)),
+            ("show_hud_pills".into(), JsonValue::Bool(self.show_hud_pills)),
+            ("show_message_preview".into(), JsonValue::Bool(self.show_message_preview)),
+            ("hud_caps_lock".into(), JsonValue::Bool(self.hud_caps_lock)),
+        ])
+    }
+
+    fn from_json(j: &JsonValue) -> Self {
+        let mut s = Self::default();
+        if let Some(v) = j.get("start_with_windows").and_then(|x| x.as_bool()) { s.start_with_windows = v; }
+        if let Some(v) = j.get("notch_style").and_then(|x| x.as_str()) { s.notch_style = v.into(); }
+        if let Some(v) = j.get("size_scale").and_then(|x| x.as_str()) { s.size_scale = v.into(); }
+        if let Some(v) = j.get("minimal_notch").and_then(|x| x.as_bool()) { s.minimal_notch = v; }
+        if let Some(v) = j.get("mascot_type").and_then(|x| x.as_str()) { s.mascot_type = v.into(); }
+        if let Some(v) = j.get("show_date_time").and_then(|x| x.as_bool()) { s.show_date_time = v; }
+        if let Some(v) = j.get("status_ring_mode").and_then(|x| x.as_str()) { s.status_ring_mode = v.into(); }
+        if let Some(v) = j.get("reminder_sounds").and_then(|x| x.as_bool()) { s.reminder_sounds = v; }
+        if let Some(v) = j.get("auto_hide_fullscreen").and_then(|x| x.as_bool()) { s.auto_hide_fullscreen = v; }
+        if let Some(v) = j.get("selected_display_index").and_then(|x| x.as_u64()) { s.selected_display_index = v as usize; }
+        if let Some(arr) = j.get("enabled_pages").and_then(|x| x.as_array()) {
+            let pages: Vec<String> = arr.iter().filter_map(|x| x.as_str().map(|t| t.to_string())).collect();
+            if !pages.is_empty() { s.enabled_pages = pages; }
+        }
+        if let Some(v) = j.get("frosted_glass").and_then(|x| x.as_bool()) { s.frosted_glass = v; }
+        if let Some(v) = j.get("glass_tint").and_then(|x| x.as_u64()) { s.glass_tint = v.clamp(10, 95) as u8; }
+        if let Some(v) = j.get("theme_style").and_then(|x| x.as_str()) { s.theme_style = v.into(); }
+        if let Some(v) = j.get("open_trigger").and_then(|x| x.as_str()) { s.open_trigger = v.into(); }
+        if let Some(v) = j.get("show_page_icons_on_hover").and_then(|x| x.as_bool()) { s.show_page_icons_on_hover = v; }
+        if let Some(v) = j.get("animation_speed").and_then(|x| x.as_str()) { s.animation_speed = v.into(); }
+        if let Some(v) = j.get("motion_blur").and_then(|x| x.as_bool()) { s.motion_blur = v; }
+        if let Some(v) = j.get("show_lyrics").and_then(|x| x.as_bool()) { s.show_lyrics = v; }
+        if let Some(v) = j.get("lyrics_lead_sec").and_then(|x| x.as_f64()) { s.lyrics_lead_sec = v as f32; }
+        if let Some(v) = j.get("left_widget").and_then(|x| x.as_str()) { s.left_widget = v.into(); }
+        if let Some(v) = j.get("right_widget").and_then(|x| x.as_str()) { s.right_widget = v.into(); }
+        if let Some(v) = j.get("world_clock_city1").and_then(|x| x.as_str()) { s.world_clock_city1 = v.into(); }
+        if let Some(v) = j.get("world_clock_city2").and_then(|x| x.as_str()) { s.world_clock_city2 = v.into(); }
+        if let Some(v) = j.get("countdown_title").and_then(|x| x.as_str()) { s.countdown_title = v.into(); }
+        if let Some(v) = j.get("countdown_date").and_then(|x| x.as_str()) { s.countdown_date = v.into(); }
+        if let Some(v) = j.get("pomodoro_work_min").and_then(|x| x.as_u64()) { s.pomodoro_work_min = v as u32; }
+        if let Some(v) = j.get("pomodoro_short_min").and_then(|x| x.as_u64()) { s.pomodoro_short_min = v as u32; }
+        if let Some(v) = j.get("pomodoro_long_min").and_then(|x| x.as_u64()) { s.pomodoro_long_min = v as u32; }
+        if let Some(v) = j.get("water_goal_liters").and_then(|x| x.as_f64()) { s.water_goal_liters = v as f32; }
+        if let Some(v) = j.get("water_bottle_ml").and_then(|x| x.as_u64()) { s.water_bottle_ml = v as u32; }
+        if let Some(v) = j.get("water_consumed_ml").and_then(|x| x.as_u64()) { s.water_consumed_ml = v as u32; }
+        if let Some(v) = j.get("water_date").and_then(|x| x.as_str()) { s.water_date = v.into(); }
+        if let Some(v) = j.get("water_reminder_min").and_then(|x| x.as_u64()) { s.water_reminder_min = v as u32; }
+        if let Some(v) = j.get("water_reminder_enabled").and_then(|x| x.as_bool()) { s.water_reminder_enabled = v; }
+        if let Some(v) = j.get("todo_snooze_min").and_then(|x| x.as_u64()) { s.todo_snooze_min = v as u32; }
+        if let Some(v) = j.get("calendar_week_monday").and_then(|x| x.as_bool()) { s.calendar_week_monday = v; }
+        if let Some(v) = j.get("calendar_ics_url").and_then(|x| x.as_str()) { s.calendar_ics_url = v.into(); }
+        if let Some(v) = j.get("use_auto_location").and_then(|x| x.as_bool()) { s.use_auto_location = v; }
+        if let Some(v) = j.get("prayer_city").and_then(|x| x.as_str()) { s.prayer_city = v.into(); }
+        if let Some(v) = j.get("prayer_lat").and_then(|x| x.as_f64()) { s.prayer_lat = v; }
+        if let Some(v) = j.get("prayer_lon").and_then(|x| x.as_f64()) { s.prayer_lon = v; }
+        if let Some(v) = j.get("prayer_method").and_then(|x| x.as_str()) { s.prayer_method = v.into(); }
+        if let Some(v) = j.get("prayer_alert_at_time").and_then(|x| x.as_bool()) { s.prayer_alert_at_time = v; }
+        if let Some(v) = j.get("prayer_alert_10m_before").and_then(|x| x.as_bool()) { s.prayer_alert_10m_before = v; }
+        if let Some(v) = j.get("prayer_pause_media").and_then(|x| x.as_bool()) { s.prayer_pause_media = v; }
+        if let Some(v) = j.get("start_with_empty_shelf").and_then(|x| x.as_bool()) { s.start_with_empty_shelf = v; }
+        if let Some(v) = j.get("max_clipboard_items").and_then(|x| x.as_u64()) { s.max_clipboard_items = v as usize; }
+        if let Some(v) = j.get("remember_clipboard").and_then(|x| x.as_bool()) { s.remember_clipboard = v; }
+        if let Some(v) = j.get("show_hud_pills").and_then(|x| x.as_bool()) { s.show_hud_pills = v; }
+        if let Some(v) = j.get("show_message_preview").and_then(|x| x.as_bool()) { s.show_message_preview = v; }
+        if let Some(v) = j.get("hud_caps_lock").and_then(|x| x.as_bool()) { s.hud_caps_lock = v; }
+        s
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ShelfItem {
     pub full_path: String,
     pub file_name: String,
@@ -240,7 +383,7 @@ impl ShelfItem {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ClipboardEntry {
     pub text: String,
     pub time_label: String,
@@ -249,28 +392,24 @@ pub struct ClipboardEntry {
 
 impl ClipboardEntry {
     pub fn preview(&self) -> String {
-        let clean: String = self
-            .text
-            .replace('\r', " ")
-            .replace('\n', " ")
-            .trim()
-            .to_string();
+        let clean: String = self.text.replace('\r', " ").replace('\n', " ").trim().to_string();
         if clean.chars().count() > 48 {
             let s: String = clean.chars().take(48).collect();
-            format!("{s}…")
+            format!("{s}...")
         } else {
             clean
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct TodoItem {
     pub title: String,
     pub is_done: bool,
+    pub time_label: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct CalendarEventItem {
     pub title: String,
     pub time_label: String,
@@ -279,13 +418,11 @@ pub struct CalendarEventItem {
 
 #[derive(Debug, Clone)]
 pub struct LyricLine {
-    #[allow(dead_code)]
     pub time_sec: f64,
     pub text: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone)]
 pub struct AppState {
     pub settings: AppSettings,
     pub shelf: Vec<ShelfItem>,
@@ -301,23 +438,132 @@ impl Default for AppState {
         Self {
             settings: AppSettings::default(),
             shelf: Vec::new(),
-            clipboard_history: vec![ClipboardEntry {
-                text: "Copied text waits here, ready to paste again.".into(),
-                time_label: Local::now().format("%H:%M").to_string(),
-                is_pinned: true,
-            }],
-            todos: vec![
-                TodoItem { title: "Review design notes".into(), is_done: false },
-                TodoItem { title: "Sort files into shelf".into(), is_done: false },
-                TodoItem { title: "Take a 5-min stretch break".into(), is_done: true },
-            ],
-            events: vec![
-                CalendarEventItem { title: "Deep Focus Block".into(), time_label: "14:00 - 15:00".into(), source: "Local".into() },
-                CalendarEventItem { title: "Evening Wrap-up".into(), time_label: "20:00 - 20:30".into(), source: "Local".into() },
-            ],
-            completed_pomodoros_today: 2,
-            focus_minutes_today: 50,
+            clipboard_history: Vec::new(),
+            todos: Vec::new(),
+            events: Vec::new(),
+            completed_pomodoros_today: 0,
+            focus_minutes_today: 0,
         }
+    }
+}
+
+impl AppState {
+    pub fn to_json(&self) -> JsonValue {
+        let shelf = self
+            .shelf
+            .iter()
+            .map(|x| {
+                JsonValue::Object(vec![
+                    ("full_path".into(), JsonValue::Str(x.full_path.clone())),
+                    ("file_name".into(), JsonValue::Str(x.file_name.clone())),
+                    ("size_bytes".into(), JsonValue::Number(x.size_bytes as f64)),
+                ])
+            })
+            .collect();
+        let clip = self
+            .clipboard_history
+            .iter()
+            .map(|c| {
+                JsonValue::Object(vec![
+                    ("text".into(), JsonValue::Str(c.text.clone())),
+                    ("time_label".into(), JsonValue::Str(c.time_label.clone())),
+                    ("is_pinned".into(), JsonValue::Bool(c.is_pinned)),
+                ])
+            })
+            .collect();
+        let todos = self
+            .todos
+            .iter()
+            .map(|t| {
+                JsonValue::Object(vec![
+                    ("title".into(), JsonValue::Str(t.title.clone())),
+                    ("is_done".into(), JsonValue::Bool(t.is_done)),
+                    ("time_label".into(), JsonValue::Str(t.time_label.clone())),
+                ])
+            })
+            .collect();
+        let events = self
+            .events
+            .iter()
+            .map(|e| {
+                JsonValue::Object(vec![
+                    ("title".into(), JsonValue::Str(e.title.clone())),
+                    ("time_label".into(), JsonValue::Str(e.time_label.clone())),
+                    ("source".into(), JsonValue::Str(e.source.clone())),
+                ])
+            })
+            .collect();
+        JsonValue::Object(vec![
+            ("settings".into(), self.settings.to_json()),
+            ("shelf".into(), JsonValue::Array(shelf)),
+            ("clipboard_history".into(), JsonValue::Array(clip)),
+            ("todos".into(), JsonValue::Array(todos)),
+            ("events".into(), JsonValue::Array(events)),
+            ("completed_pomodoros_today".into(), JsonValue::Number(self.completed_pomodoros_today as f64)),
+            ("focus_minutes_today".into(), JsonValue::Number(self.focus_minutes_today as f64)),
+        ])
+    }
+
+    pub fn from_json(j: &JsonValue) -> Self {
+        let mut st = Self::default();
+        if let Some(s) = j.get("settings") {
+            st.settings = AppSettings::from_json(s);
+        }
+        if let Some(arr) = j.get("shelf").and_then(|x| x.as_array()) {
+            st.shelf = arr
+                .iter()
+                .filter_map(|o| {
+                    Some(ShelfItem {
+                        full_path: o.get("full_path")?.as_str()?.to_string(),
+                        file_name: o.get("file_name")?.as_str()?.to_string(),
+                        size_bytes: o.get("size_bytes").and_then(|v| v.as_u64()).unwrap_or(0),
+                    })
+                })
+                .collect();
+        }
+        if let Some(arr) = j.get("clipboard_history").and_then(|x| x.as_array()) {
+            st.clipboard_history = arr
+                .iter()
+                .filter_map(|o| {
+                    Some(ClipboardEntry {
+                        text: o.get("text")?.as_str()?.to_string(),
+                        time_label: o.get("time_label").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        is_pinned: o.get("is_pinned").and_then(|v| v.as_bool()).unwrap_or(false),
+                    })
+                })
+                .collect();
+        }
+        if let Some(arr) = j.get("todos").and_then(|x| x.as_array()) {
+            st.todos = arr
+                .iter()
+                .filter_map(|o| {
+                    Some(TodoItem {
+                        title: o.get("title")?.as_str()?.to_string(),
+                        is_done: o.get("is_done").and_then(|v| v.as_bool()).unwrap_or(false),
+                        time_label: o.get("time_label").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    })
+                })
+                .collect();
+        }
+        if let Some(arr) = j.get("events").and_then(|x| x.as_array()) {
+            st.events = arr
+                .iter()
+                .filter_map(|o| {
+                    Some(CalendarEventItem {
+                        title: o.get("title")?.as_str()?.to_string(),
+                        time_label: o.get("time_label").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        source: o.get("source").and_then(|v| v.as_str()).unwrap_or("Local").to_string(),
+                    })
+                })
+                .collect();
+        }
+        if let Some(v) = j.get("completed_pomodoros_today").and_then(|x| x.as_u64()) {
+            st.completed_pomodoros_today = v as u32;
+        }
+        if let Some(v) = j.get("focus_minutes_today").and_then(|x| x.as_u64()) {
+            st.focus_minutes_today = v as u32;
+        }
+        st
     }
 }
 
@@ -329,11 +575,12 @@ fn state_path() -> PathBuf {
 }
 
 pub fn load_state() -> AppState {
-    let path = state_path();
-    if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(mut st) = serde_json::from_str::<AppState>(&raw) {
+    let p = state_path();
+    if let Ok(txt) = fs::read_to_string(&p) {
+        if let Some(j) = JsonValue::parse(&txt) {
+            let mut st = AppState::from_json(&j);
             st.settings.ensure_valid_pages();
-            let today = Local::now().format("%Y-%m-%d").to_string();
+            let today = LocalDateTime::now().format_iso_date();
             if st.settings.water_date != today {
                 st.settings.water_date = today;
                 st.settings.water_consumed_ml = 0;
@@ -353,11 +600,10 @@ pub fn load_state() -> AppState {
 }
 
 pub fn save_state(state: &AppState) {
-    let path = state_path();
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    let p = state_path();
+    if let Some(dir) = p.parent() {
+        let _ = fs::create_dir_all(dir);
     }
-    if let Ok(json) = serde_json::to_string_pretty(state) {
-        let _ = fs::write(path, json);
-    }
+    let json = state.to_json().to_pretty_string();
+    let _ = fs::write(p, json);
 }
