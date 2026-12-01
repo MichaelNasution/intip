@@ -21,11 +21,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-/// Fixed window outer dimensions (DIP) — window is NEVER resized during animation.
-/// Width = 644 (max Ask expanded) + 2*SHADOW_PAD; Height = 202 (Lyrics) + SHADOW_PAD.
+/// Base window outer dimensions (DIP) at 100% size_scale — window is NEVER resized during animation.
+/// Width = 644 (max Ask expanded) + 2*SHADOW_PAD; Height = 202 (Lyrics) + SHADOW_PAD + 16.
+/// Scales cleanly when the user selects 115% / 130% / 150% notch size in Settings!
 pub const SHADOW_PAD_DIP: f32 = 24.0;
-pub const FIXED_WIN_W_DIP: f32 = 644.0 + SHADOW_PAD_DIP * 2.0; // 692 DIP
-pub const FIXED_WIN_H_DIP: f32 = 202.0 + SHADOW_PAD_DIP + 16.0; // 242 DIP
+
+pub fn fixed_win_size_dip(size_scale: f32) -> (f32, f32) {
+    let sc = size_scale.clamp(0.85, 1.75);
+    let w = (644.0 * sc + SHADOW_PAD_DIP * 2.0).ceil();
+    let h = (202.0 * sc + SHADOW_PAD_DIP + 16.0).ceil();
+    (w, h)
+}
 
 pub fn init_dpi_awareness() {
     unsafe {
@@ -154,6 +160,7 @@ pub fn create_fixed_notch_window(
     class_name: &[u16],
     hinstance: windows::Win32::Foundation::HMODULE,
     monitor: MonitorRect,
+    size_scale: f32,
     is_screenshot: bool,
 ) -> Result<(HWND, f32, u32, u32)> {
     let title: Vec<u16> = "Intip\0".encode_utf16().collect();
@@ -162,6 +169,7 @@ pub fn create_fixed_notch_window(
     } else {
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP
     };
+    let (win_w_dip, win_h_dip) = fixed_win_size_dip(size_scale);
 
     let hwnd = unsafe {
         CreateWindowExW(
@@ -171,8 +179,8 @@ pub fn create_fixed_notch_window(
             WS_POPUP,
             monitor.left,
             monitor.top,
-            FIXED_WIN_W_DIP as i32,
-            FIXED_WIN_H_DIP as i32,
+            win_w_dip as i32,
+            win_h_dip as i32,
             None,
             None,
             hinstance,
@@ -181,8 +189,8 @@ pub fn create_fixed_notch_window(
     };
 
     let dpi_scale = unsafe { (GetDpiForWindow(hwnd).max(96) as f32) / 96.0 };
-    let px_w = (FIXED_WIN_W_DIP * dpi_scale).round() as u32;
-    let px_h = (FIXED_WIN_H_DIP * dpi_scale).round() as u32;
+    let px_w = (win_w_dip * dpi_scale).round() as u32;
+    let px_h = (win_h_dip * dpi_scale).round() as u32;
     let x = monitor.left + (monitor.width() - px_w as i32) / 2;
     let y = if is_screenshot { monitor.top + 40 } else { monitor.top };
 
@@ -195,9 +203,10 @@ pub fn create_fixed_notch_window(
     Ok((hwnd, dpi_scale, px_w, px_h))
 }
 
-pub fn position_fixed_window(hwnd: HWND, monitor: MonitorRect, dpi_scale: f32) -> (u32, u32) {
-    let px_w = (FIXED_WIN_W_DIP * dpi_scale).round() as u32;
-    let px_h = (FIXED_WIN_H_DIP * dpi_scale).round() as u32;
+pub fn position_fixed_window(hwnd: HWND, monitor: MonitorRect, dpi_scale: f32, size_scale: f32) -> (u32, u32) {
+    let (win_w_dip, win_h_dip) = fixed_win_size_dip(size_scale);
+    let px_w = (win_w_dip * dpi_scale).round() as u32;
+    let px_h = (win_h_dip * dpi_scale).round() as u32;
     let x = monitor.left + (monitor.width() - px_w as i32) / 2;
     let y = monitor.top;
     unsafe {
@@ -208,7 +217,7 @@ pub fn position_fixed_window(hwnd: HWND, monitor: MonitorRect, dpi_scale: f32) -
 
 /// Applies click-through window region via SetWindowRgn so clicks outside the notch pass straight through.
 /// In Classic mode, top edge stays square and flush with y = 0 (never rounds off top corners);
-/// includes an optional 3.5px top hover strip when closed for effortless cursor hit.
+/// includes an optional 3.5px top hover strip when closed and a subtle bottom margin for sibling DropShadow.
 pub fn apply_notch_hit_region(
     hwnd: HWND,
     x_px: i32,
@@ -222,12 +231,14 @@ pub fn apply_notch_hit_region(
 ) {
     unsafe {
         let r = (radius_px * 2).max(2);
-        let top_y = if classic { -radius_px } else { y_px.max(0) };
+        let top_y = if classic { -radius_px } else { (y_px - 2).max(0) };
+        let pad_side = (3.0 * dpi_scale).round() as i32;
+        let pad_bot = (10.0 * dpi_scale).round() as i32;
         let rgn = CreateRoundRectRgn(
-            (x_px - 1).max(0),
+            (x_px - pad_side).max(0),
             top_y,
-            x_px + w_px + 2,
-            y_px + h_px + 2,
+            x_px + w_px + pad_side,
+            y_px + h_px + pad_bot,
             r,
             r,
         );

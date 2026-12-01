@@ -10,9 +10,9 @@ mod services;
 mod settings_ui;
 mod ui;
 
-use chrono::Local;
+use chrono::{Local, Timelike};
 use gpu::GpuSurface;
-use model::{load_state, save_state, AppState, CalendarEventItem, ClipboardEntry, ShelfItem, TodoItem};
+use model::{load_state, save_state, AppState, CalendarEventItem, ClipboardEntry, LyricLine, ShelfItem, TodoItem};
 use notch::geometry::{CompactKind, ExpandedKind, NotchGeom};
 use notch::state::{NotchStateMachine, HOVER_CLOSE_DELAY_MS};
 use platform::compositor::NotchCompositor;
@@ -20,9 +20,9 @@ use platform::frame_clock::FrameClock;
 use platform::gfx::GfxDevice;
 use platform::window::{
     acquire_single_instance, apply_notch_hit_region, apply_win11_window_chrome,
-    create_fixed_notch_window, ensure_topmost, init_dpi_awareness, install_foreground_hook,
-    is_fullscreen_active, position_fixed_window, selected_monitor, set_empty_hit_region,
-    uninstall_foreground_hook, MonitorRect, FIXED_WIN_W_DIP,
+    create_fixed_notch_window, ensure_topmost, fixed_win_size_dip, init_dpi_awareness,
+    install_foreground_hook, is_fullscreen_active, position_fixed_window, selected_monitor,
+    set_empty_hit_region, uninstall_foreground_hook, MonitorRect,
 };
 use render::{
     draw_compact_surface, draw_expanded_surface, draw_offscreen_state, HitRegion, NotchAction,
@@ -33,6 +33,8 @@ use std::cell::RefCell;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
@@ -41,8 +43,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, TrackMouseEvent, UnregisterHotKey, MOD_ALT, MOD_CONTROL, TME_LEAVE,
-    TRACKMOUSEEVENT,
+    RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, UnregisterHotKey, MOD_ALT,
+    MOD_CONTROL, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, DragQueryFileW, ShellExecuteW, Shell_NotifyIconW, HDROP,
@@ -63,15 +65,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
+const WM_CAPTURECHANGED: u32 = 0x0215;
 const TIMER_MINUTE: usize = 1;
 const TIMER_POMO_SEC: usize = 2;
 const TIMER_COLLAPSE: usize = 3;
 const TIMER_HUD_HIDE: usize = 4;
 const TIMER_MEDIA_POLL: usize = 5;
+const TIMER_LYRICS_TICK: usize = 6;
 
 const WM_TRAY: u32 = WM_APP + 10;
 const WM_OCR_DONE: u32 = WM_APP + 11;
 const WM_FG_CHANGED: u32 = WM_APP + 12;
+const WM_MEDIA_UPDATED: u32 = WM_APP + 13;
+const WM_LYRICS_UPDATED: u32 = WM_APP + 14;
+const WM_ICS_UPDATED: u32 = WM_APP + 15;
+
+static PENDING_OCR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static PENDING_LYRICS: OnceLock<Mutex<Option<(String, String, Vec<LyricLine>)>>> = OnceLock::new();
+static PENDING_ICS: OnceLock<Mutex<Option<Vec<CalendarEventItem>>>> = OnceLock::new();
 
 const HOTKEY_TOOLS: i32 = 9001;
 const HOTKEY_OCR: i32 = 9002;
@@ -87,6 +98,7 @@ struct AppCtx {
     settings_hwnd: HWND,
     monitor: MonitorRect,
     dpi_scale: f32,
+    size_scale: f32,
     gfx: GfxDevice,
     comp: NotchCompositor,
     clock: FrameClock,
@@ -98,7 +110,11 @@ struct AppCtx {
     settings_hits: Vec<SettingsHit>,
     settings_tab: usize,
     mouse_tracked: bool,
+    dragging_volume: Option<(f32, f32)>,
     last_caps: bool,
+    last_water_reminder: Instant,
+    last_prayer_trigger_key: String,
+    last_prayer_early_key: String,
     compact_dirty: bool,
     page_dirty: bool,
     blur_dirty: bool,
@@ -216,6 +232,7 @@ fn main() {
     rt.volume_pct = vol;
     rt.muted = muted;
     services::refresh_weather_bg(state.settings.prayer_lat, state.settings.prayer_lon);
+    services::refresh_currency_rates_bg();
 
     let initial_compact = compute_compact_kind(&state, &rt);
     let initial_expanded = compute_expanded_kind(&state, &rt);
@@ -248,15 +265,16 @@ fn main() {
         RegisterClassExW(&wc_settings);
     }
 
+    let init_size_scale = state.settings.scale_multiplier();
     let monitor = selected_monitor(state.settings.selected_display_index);
     let (hwnd, dpi_scale, _px_w, _px_h) =
-        create_fixed_notch_window(&notch_cls, hinstance, monitor, false)
+        create_fixed_notch_window(&notch_cls, hinstance, monitor, init_size_scale, false)
             .expect("Failed to create fixed Intip notch window");
 
     MAIN_HWND.with(|h| *h.borrow_mut() = hwnd);
 
     let gfx = GfxDevice::new().expect("Failed to initialize Direct3D11/Direct2D");
-    let mut comp = NotchCompositor::new(hwnd, &gfx, dpi_scale)
+    let mut comp = NotchCompositor::new(hwnd, &gfx, dpi_scale, init_size_scale)
         .expect("Failed to initialize Windows.UI.Composition");
     let mut clock = FrameClock::new().expect("Failed to create high-resolution waitable timer");
     clock.set_monitor_refresh_hz(monitor.refresh_hz);
@@ -273,11 +291,13 @@ fn main() {
         Some(f)
     });
 
+    let ics_url_init = state.settings.calendar_ics_url.clone();
     let mut ctx = AppCtx {
         hwnd,
         settings_hwnd: HWND::default(),
         monitor,
         dpi_scale,
+        size_scale: init_size_scale,
         gfx,
         comp,
         clock,
@@ -289,7 +309,11 @@ fn main() {
         settings_hits: Vec::new(),
         settings_tab: 0,
         mouse_tracked: false,
+        dragging_volume: None,
         last_caps: services::is_caps_lock_on(),
+        last_water_reminder: Instant::now(),
+        last_prayer_trigger_key: String::new(),
+        last_prayer_early_key: String::new(),
         compact_dirty: true,
         page_dirty: true,
         blur_dirty: true,
@@ -312,7 +336,11 @@ fn main() {
         let _ = RegisterHotKey(hwnd, HOTKEY_OCR, MOD_CONTROL | MOD_ALT, 0x54);
         add_tray_icon(hwnd);
         schedule_minute_timer(hwnd);
-        SetTimer(hwnd, TIMER_MEDIA_POLL, 4000, None);
+        SetTimer(hwnd, TIMER_MEDIA_POLL, 2500, None);
+    }
+    trigger_smtc_poll(hwnd);
+    if !ics_url_init.is_empty() {
+        trigger_ics_sync(hwnd, ics_url_init);
     }
 
     if open_settings_on_launch {
@@ -439,10 +467,11 @@ fn start_animation(ctx: &mut AppCtx) {
 
 /// Redraws ONLY surfaces marked dirty — NEVER runs during idle spring ticks!
 fn sync_dirty_surfaces(ctx: &mut AppCtx) {
+    let eff = ctx.comp.effective_scale();
     if ctx.compact_dirty {
         ctx.compact_dirty = false;
         let g = notch::geometry::compact_geom(ctx.sm.compact_kind);
-        let _ = ctx.gfx.draw_to_surface(&ctx.comp.compact_surface, ctx.dpi_scale, |canvas| {
+        let _ = ctx.gfx.draw_to_surface(&ctx.comp.compact_surface, eff, |canvas| {
             draw_compact_surface(canvas, &ctx.state, &ctx.rt, ctx.sm.compact_kind, g.w, g.h);
         });
     }
@@ -450,7 +479,7 @@ fn sync_dirty_surfaces(ctx: &mut AppCtx) {
         ctx.page_dirty = false;
         let exp_g = notch::geometry::expanded_geom(ctx.sm.expanded_kind);
         let page_id = ctx.rt.active_page.clone();
-        if let Ok(hits) = ctx.gfx.draw_to_surface(&ctx.comp.page_a_surface, ctx.dpi_scale, |canvas| {
+        if let Ok(hits) = ctx.gfx.draw_to_surface(&ctx.comp.page_a_surface, eff, |canvas| {
             draw_expanded_surface(canvas, &ctx.state, &ctx.rt, &page_id, exp_g.w, exp_g.h, false)
         }) {
             ctx.hits = hits;
@@ -464,7 +493,7 @@ fn sync_dirty_surfaces(ctx: &mut AppCtx) {
             &ctx.comp.blur_surface,
             exp_g.w,
             exp_g.h,
-            ctx.dpi_scale,
+            eff,
             6.0,
             |canvas| {
                 let _ = draw_expanded_surface(canvas, &ctx.state, &ctx.rt, &page_id, exp_g.w, exp_g.h, false);
@@ -476,11 +505,12 @@ fn sync_dirty_surfaces(ctx: &mut AppCtx) {
 /// Mutates ONLY GPU compositor properties (Size, Offset, CornerRadius, Opacity, Scale) — zero D2D redraw!
 fn apply_compositor_frame(ctx: &mut AppCtx) {
     let scale = ctx.state.settings.scale_multiplier();
+    let (win_w_dip, _) = fixed_win_size_dip(scale);
     let g = ctx.sm.current_geom(scale);
     let classic = ctx.state.settings.notch_style != "Floating";
-    ctx.comp.set_notch_geometry(FIXED_WIN_W_DIP, g.w, g.h, g.radius, classic);
+    ctx.comp.set_notch_geometry(win_w_dip, g.w, g.h, g.radius, classic);
     ctx.comp.set_transition_props(
-        FIXED_WIN_W_DIP,
+        win_w_dip,
         classic,
         ctx.sm.open_spring.pos.clamp(0.0, 1.0),
         ctx.sm.slide_spring.pos.clamp(0.0, 1.0),
@@ -490,9 +520,10 @@ fn apply_compositor_frame(ctx: &mut AppCtx) {
     );
 }
 
-fn geom_window_rect_px(g: NotchGeom, classic: bool, dpi: f32) -> (i32, i32, i32, i32, i32) {
-    let x_dip = (FIXED_WIN_W_DIP - g.w) * 0.5;
-    let y_dip = if classic { 0.0 } else { 8.0 };
+fn geom_window_rect_px(g: NotchGeom, classic: bool, dpi: f32, size_scale: f32) -> (i32, i32, i32, i32, i32) {
+    let (win_w_dip, _) = fixed_win_size_dip(size_scale);
+    let x_dip = (win_w_dip - g.w) * 0.5;
+    let y_dip = if classic { 0.0 } else { 8.0 * size_scale };
     (
         (x_dip * dpi).round() as i32,
         (y_dip * dpi).round() as i32,
@@ -508,8 +539,9 @@ fn update_settled_hit_region(ctx: &AppCtx) {
         return;
     }
     let classic = ctx.state.settings.notch_style != "Floating";
-    let g = ctx.sm.current_geom(ctx.state.settings.scale_multiplier());
-    let (x, y, w, h, r) = geom_window_rect_px(g, classic, ctx.dpi_scale);
+    let scale = ctx.state.settings.scale_multiplier();
+    let g = ctx.sm.current_geom(scale);
+    let (x, y, w, h, r) = geom_window_rect_px(g, classic, ctx.dpi_scale, scale);
     let strip = classic && !ctx.sm.is_expanded();
     apply_notch_hit_region(ctx.hwnd, x, y, w, h, r, classic, strip, ctx.dpi_scale);
 }
@@ -525,8 +557,65 @@ fn update_union_hit_region(ctx: &AppCtx) {
     let a = ctx.sm.current_geom(scale);
     let b = ctx.sm.target_geom(scale);
     let u = NotchGeom { w: a.w.max(b.w), h: a.h.max(b.h), radius: a.radius.max(b.radius) };
-    let (x, y, w, h, r) = geom_window_rect_px(u, classic, ctx.dpi_scale);
+    let (x, y, w, h, r) = geom_window_rect_px(u, classic, ctx.dpi_scale, scale);
     apply_notch_hit_region(ctx.hwnd, x, y, w, h, r, classic, classic, ctx.dpi_scale);
+}
+
+fn window_px_to_page_dip(ctx: &AppCtx, px: f32, py: f32) -> (f32, f32) {
+    let scale = ctx.state.settings.scale_multiplier();
+    let (win_w_dip, _) = fixed_win_size_dip(scale);
+    let page_x = (win_w_dip - 520.0 * scale) * 0.5;
+    let top_y = if ctx.state.settings.notch_style == "Floating" { 8.0 * scale } else { 0.0 };
+    let dx = px / ctx.dpi_scale;
+    let dy = py / ctx.dpi_scale;
+    ((dx - page_x) / scale, (dy - top_y) / scale)
+}
+
+fn sync_lyrics_timer(ctx: &AppCtx) {
+    let need = ctx.sm.is_expanded()
+        && ctx.rt.active_page == "Music"
+        && ctx.rt.show_lyrics_inline
+        && ctx.state.settings.show_lyrics
+        && ctx.rt.is_playing
+        && ctx.rt.lyrics.len() > 1;
+    unsafe {
+        if need {
+            SetTimer(ctx.hwnd, TIMER_LYRICS_TICK, 500, None);
+        } else {
+            let _ = KillTimer(ctx.hwnd, TIMER_LYRICS_TICK);
+        }
+    }
+}
+
+fn trigger_smtc_poll(hwnd: HWND) {
+    let hwnd_val = hwnd.0 as isize;
+    services::refresh_media_session_bg(move |_sess| unsafe {
+        let _ = PostMessageW(HWND(hwnd_val as *mut _), WM_MEDIA_UPDATED, WPARAM(0), LPARAM(0));
+    });
+}
+
+fn trigger_lyrics_fetch(hwnd: HWND, artist: String, title: String) {
+    let hwnd_val = hwnd.0 as isize;
+    services::fetch_lyrics_lrclib_bg(artist, title, move |a, t, lines| {
+        if let Ok(mut guard) = PENDING_LYRICS.get_or_init(|| Mutex::new(None)).lock() {
+            *guard = Some((a, t, lines));
+        }
+        unsafe {
+            let _ = PostMessageW(HWND(hwnd_val as *mut _), WM_LYRICS_UPDATED, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+fn trigger_ics_sync(hwnd: HWND, url_or_path: String) {
+    let hwnd_val = hwnd.0 as isize;
+    services::load_ics_events_bg(url_or_path, move |events| {
+        if let Ok(mut guard) = PENDING_ICS.get_or_init(|| Mutex::new(None)).lock() {
+            *guard = Some(events);
+        }
+        unsafe {
+            let _ = PostMessageW(HWND(hwnd_val as *mut _), WM_ICS_UPDATED, WPARAM(0), LPARAM(0));
+        }
+    });
 }
 
 fn switch_page_animated(ctx: &mut AppCtx, new_page: String) {
@@ -544,12 +633,14 @@ fn switch_page_animated(ctx: &mut AppCtx, new_page: String) {
 
     // Draw incoming page ONCE into page_b_surface, then slide via SNAP spring (0 redraws per frame!)
     let exp_g = notch::geometry::expanded_geom(new_exp);
-    if let Ok(hits) = ctx.gfx.draw_to_surface(&ctx.comp.page_b_surface, ctx.dpi_scale, |canvas| {
+    let eff = ctx.comp.effective_scale();
+    if let Ok(hits) = ctx.gfx.draw_to_surface(&ctx.comp.page_b_surface, eff, |canvas| {
         draw_expanded_surface(canvas, &ctx.state, &ctx.rt, &new_page, exp_g.w, exp_g.h, false)
     }) {
         ctx.hits = hits;
     }
     ctx.sm.trigger_page_slide(dir);
+    sync_lyrics_timer(ctx);
     start_animation(ctx);
 }
 
@@ -631,28 +722,41 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
             ctx.rt.is_pinned = true;
             ctx.sm.is_pinned = true;
             ctx.rt.active_page = "Tools".into();
-            ctx.rt.tools_result = "Capturing screen & running Windows OCR…".into();
+            ctx.rt.tools_result = "Drag an area on screen to extract text (Esc cancels)…".into();
             ctx.sm.expand(ExpandedKind::Standard);
             ctx.page_dirty = true;
             sync_dirty_surfaces(ctx);
             start_animation(ctx);
-            services::run_smart_ocr_async(move |_txt| unsafe {
-                let _ = PostMessageW(HWND(hwnd_val as *mut _), WM_OCR_DONE, WPARAM(0), LPARAM(0));
+            services::run_smart_ocr_async(move |txt| {
+                if let Ok(mut guard) = PENDING_OCR.get_or_init(|| Mutex::new(None)).lock() {
+                    *guard = Some(txt);
+                }
+                unsafe {
+                    let _ = PostMessageW(HWND(hwnd_val as *mut _), WM_OCR_DONE, WPARAM(0), LPARAM(0));
+                }
             });
         }
         NotchAction::SelectPage(id) => switch_page_animated(ctx, id),
         NotchAction::MediaPrev => {
             services::send_media_prev();
             ctx.rt.lyric_index = 0;
+            ctx.rt.track_pos_sec = 0.0;
+            ctx.rt.track_pos_updated = Instant::now();
             ctx.page_dirty = true;
             sync_dirty_surfaces(ctx);
         }
         NotchAction::MediaPlayPause => {
             ctx.rt.is_playing = !ctx.rt.is_playing;
+            if ctx.rt.is_playing {
+                ctx.rt.track_pos_updated = Instant::now();
+            } else {
+                ctx.rt.track_pos_sec = ctx.rt.estimated_track_pos_sec();
+            }
             services::send_media_play_pause();
             let ck = compute_compact_kind(&ctx.state, &ctx.rt);
             ctx.sm.set_compact_kind(ck);
             ctx.comp.set_equalizer_playing(ctx.rt.is_playing, ck != CompactKind::Minimal);
+            sync_lyrics_timer(ctx);
             ctx.compact_dirty = true;
             ctx.page_dirty = true;
             sync_dirty_surfaces(ctx);
@@ -660,6 +764,8 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
         NotchAction::MediaNext => {
             services::send_media_next();
             ctx.rt.lyric_index = 0;
+            ctx.rt.track_pos_sec = 0.0;
+            ctx.rt.track_pos_updated = Instant::now();
             ctx.page_dirty = true;
             sync_dirty_surfaces(ctx);
         }
@@ -670,6 +776,7 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
             ctx.page_dirty = true;
             ctx.blur_dirty = true;
             sync_dirty_surfaces(ctx);
+            sync_lyrics_timer(ctx);
             start_animation(ctx);
         }
         NotchAction::NextLyricLine => {
@@ -687,8 +794,10 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
             ctx.page_dirty = true;
             show_hud_pill(ctx, if m { "Muted".into() } else { format!("Volume {v}%") });
         }
-        NotchAction::SetVolumeRatio(r) => {
-            let pct = (r * 100.0).round() as i32;
+        NotchAction::VolumeSlider { bar_x, bar_w } => {
+            ctx.dragging_volume = Some((bar_x, bar_w));
+            let ratio = ((ctx.rt.hover_x - bar_x) / bar_w.max(1.0)).clamp(0.0, 1.0);
+            let pct = (ratio * 100.0).round() as i32;
             ctx.rt.volume_pct = pct;
             ctx.rt.muted = pct == 0;
             services::set_master_volume(pct);
@@ -730,6 +839,7 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
         }
         NotchAction::WaterAdd => {
             ctx.state.settings.water_consumed_ml += ctx.state.settings.water_bottle_ml.max(50);
+            ctx.last_water_reminder = Instant::now();
             save_state(&ctx.state);
             ctx.compact_dirty = true;
             ctx.page_dirty = true;
@@ -856,7 +966,7 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
             show_hud_pill(ctx, "Copied result");
         }
         NotchAction::CalendarAddQuick => {
-            let next_h = (chrono::Timelike::hour(&Local::now()) + 1) % 24;
+            let next_h = (Local::now().hour() + 1) % 24;
             ctx.state.events.push(CalendarEventItem {
                 title: format!("Focus Session {}", ctx.state.events.len() + 1),
                 time_label: format!("{:02}:00 - {:02}:30", next_h, next_h),
@@ -865,6 +975,25 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
             save_state(&ctx.state);
             ctx.page_dirty = true;
             sync_dirty_surfaces(ctx);
+        }
+        NotchAction::CalendarSyncIcs => {
+            let src = ctx.state.settings.calendar_ics_url.trim().to_string();
+            if src.is_empty() {
+                if let Some(clip) = services::read_clipboard_text() {
+                    let c = clip.trim().to_string();
+                    if c.starts_with("https://") || c.ends_with(".ics") {
+                        ctx.state.settings.calendar_ics_url = c.clone();
+                        save_state(&ctx.state);
+                        trigger_ics_sync(ctx.hwnd, c);
+                        show_hud_pill(ctx, "Syncing .ics calendar…");
+                        return;
+                    }
+                }
+                show_hud_pill(ctx, "Copy an .ics URL or path, then click Sync .ics");
+            } else {
+                trigger_ics_sync(ctx.hwnd, src);
+                show_hud_pill(ctx, "Syncing .ics calendar…");
+            }
         }
     }
 }
@@ -886,17 +1015,71 @@ unsafe extern "system" fn fg_event_hook(
 
 fn sync_display_and_refresh(ctx: &mut AppCtx) {
     let mon = selected_monitor(ctx.state.settings.selected_display_index);
+    let new_size_scale = ctx.state.settings.scale_multiplier();
     ctx.monitor = mon;
     ctx.clock.set_monitor_refresh_hz(mon.refresh_hz);
-    let _ = position_fixed_window(ctx.hwnd, mon, ctx.dpi_scale);
+    let _ = position_fixed_window(ctx.hwnd, mon, ctx.dpi_scale, new_size_scale);
     let new_dpi = unsafe { (GetDpiForWindow(ctx.hwnd).max(96) as f32) / 96.0 };
-    if (new_dpi - ctx.dpi_scale).abs() > 0.01 {
+    if (new_dpi - ctx.dpi_scale).abs() > 0.01 || (new_size_scale - ctx.size_scale).abs() > 0.005 {
         ctx.dpi_scale = new_dpi;
-        let _ = position_fixed_window(ctx.hwnd, mon, new_dpi);
-        let _ = ctx.comp.update_dpi(&ctx.gfx, new_dpi);
+        ctx.size_scale = new_size_scale;
+        let _ = position_fixed_window(ctx.hwnd, mon, new_dpi, new_size_scale);
+        let _ = ctx.comp.update_scale(&ctx.gfx, new_dpi, new_size_scale);
         ctx.compact_dirty = true;
         ctx.page_dirty = true;
         ctx.blur_dirty = true;
+    }
+}
+
+fn check_water_and_prayer_reminders(ctx: &mut AppCtx) {
+    let now = Local::now();
+    let date_key = now.format("%Y-%m-%d").to_string();
+    let now_min = (now.hour() * 60 + now.minute()) as i32;
+
+    // 1) Water hydration reminder
+    if ctx.state.settings.water_reminder_enabled && ctx.state.settings.water_reminder_min > 0 {
+        let interval_sec = ctx.state.settings.water_reminder_min as u64 * 60;
+        if ctx.state.settings.water_consumed_ml < ctx.state.settings.water_goal_ml()
+            && ctx.last_water_reminder.elapsed().as_secs() >= interval_sec
+        {
+            ctx.last_water_reminder = Instant::now();
+            services::play_reminder_chime(ctx.state.settings.reminder_sounds);
+            show_hud_pill(ctx, "Hydration reminder · Drink water");
+        }
+    }
+
+    // 2) Solar prayer reminders (at time + optional 10 min early + optional prayer_pause_media)
+    let sched = services::compute_prayer_times(
+        ctx.state.settings.prayer_lat,
+        ctx.state.settings.prayer_lon,
+        &ctx.state.settings.prayer_method,
+    );
+    for p in &sched {
+        let key = format!("{date_key}:{}", p.name);
+        if ctx.state.settings.prayer_alert_10m_before
+            && now_min + 10 == p.minutes
+            && ctx.last_prayer_early_key != key
+        {
+            ctx.last_prayer_early_key = key.clone();
+            services::play_reminder_chime(ctx.state.settings.reminder_sounds);
+            show_hud_pill(ctx, format!("{} in 10 min ({})", p.name, p.hhmm()));
+        }
+        if ctx.state.settings.prayer_alert_at_time
+            && now_min == p.minutes
+            && ctx.last_prayer_trigger_key != key
+        {
+            ctx.last_prayer_trigger_key = key;
+            services::play_reminder_chime(ctx.state.settings.reminder_sounds);
+            if ctx.state.settings.prayer_pause_media && ctx.rt.is_playing {
+                ctx.rt.is_playing = false;
+                services::send_media_pause();
+                let ck = compute_compact_kind(&ctx.state, &ctx.rt);
+                ctx.sm.set_compact_kind(ck);
+                ctx.comp.set_equalizer_playing(false, ck != CompactKind::Minimal);
+                sync_lyrics_timer(ctx);
+            }
+            show_hud_pill(ctx, format!("{} time · {}", p.name, p.hhmm()));
+        }
     }
 }
 
@@ -921,9 +1104,11 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
             let new_scale = (new_dpi.max(96) as f32) / 96.0;
             APP.with(|cell| {
                 if let Some(ref mut ctx) = *cell.borrow_mut() {
+                    let sz = ctx.state.settings.scale_multiplier();
                     ctx.dpi_scale = new_scale;
-                    let _ = position_fixed_window(hwnd, ctx.monitor, new_scale);
-                    let _ = ctx.comp.update_dpi(&ctx.gfx, new_scale);
+                    ctx.size_scale = sz;
+                    let _ = position_fixed_window(hwnd, ctx.monitor, new_scale, sz);
+                    let _ = ctx.comp.update_scale(&ctx.gfx, new_scale, sz);
                     ctx.compact_dirty = true;
                     ctx.page_dirty = true;
                     ctx.blur_dirty = true;
@@ -964,6 +1149,7 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                 schedule_minute_timer(hwnd);
                 APP.with(|cell| {
                     if let Some(ref mut ctx) = *cell.borrow_mut() {
+                        check_water_and_prayer_reminders(ctx);
                         ctx.compact_dirty = true;
                         ctx.page_dirty = true;
                         sync_dirty_surfaces(ctx);
@@ -979,6 +1165,7 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                             if ctx.rt.pomo_remaining_sec == 0 {
                                 ctx.rt.pomo_running = false;
                                 let _ = KillTimer(hwnd, TIMER_POMO_SEC);
+                                services::play_reminder_chime(ctx.state.settings.reminder_sounds);
                                 if ctx.rt.pomo_mode == "Work" {
                                     ctx.state.completed_pomodoros_today += 1;
                                     ctx.state.focus_minutes_today += ctx.state.settings.pomodoro_work_min;
@@ -998,8 +1185,9 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                 let _ = KillTimer(hwnd, TIMER_COLLAPSE);
                 APP.with(|cell| {
                     if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        if !ctx.rt.is_pinned && ctx.sm.is_expanded() {
+                        if !ctx.rt.is_pinned && ctx.sm.is_expanded() && ctx.dragging_volume.is_none() {
                             ctx.sm.collapse();
+                            sync_lyrics_timer(ctx);
                             start_animation(ctx);
                         }
                     }
@@ -1026,23 +1214,37 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                                 show_hud_pill(ctx, if caps { "Caps Lock On" } else { "Caps Lock Off" });
                             }
                         }
-                        let (vol, muted) = services::get_master_volume();
-                        if vol != ctx.rt.volume_pct || muted != ctx.rt.muted {
-                            ctx.rt.volume_pct = vol;
-                            ctx.rt.muted = muted;
-                            dirty = true;
-                        }
-                        let sess = services::detect_active_media_session();
-                        if sess.found && (sess.title != ctx.rt.track_title || sess.artist != ctx.rt.track_artist) {
-                            ctx.rt.track_title = sess.title;
-                            ctx.rt.track_artist = sess.artist;
-                            ctx.rt.track_source = sess.source;
-                            dirty = true;
+                        if ctx.dragging_volume.is_none() {
+                            let (vol, muted) = services::get_master_volume();
+                            if vol != ctx.rt.volume_pct || muted != ctx.rt.muted {
+                                ctx.rt.volume_pct = vol;
+                                ctx.rt.muted = muted;
+                                dirty = true;
+                            }
                         }
                         if dirty {
                             ctx.compact_dirty = true;
                             ctx.page_dirty = true;
                             sync_dirty_surfaces(ctx);
+                        }
+                    }
+                });
+                trigger_smtc_poll(hwnd);
+            } else if id == TIMER_LYRICS_TICK {
+                APP.with(|cell| {
+                    if let Some(ref mut ctx) = *cell.borrow_mut() {
+                        if ctx.rt.is_playing && !ctx.rt.lyrics.is_empty() {
+                            let pos = ctx.rt.estimated_track_pos_sec();
+                            let idx = services::active_lyric_index(
+                                &ctx.rt.lyrics,
+                                pos,
+                                ctx.state.settings.lyrics_lead_sec,
+                            );
+                            if idx != ctx.rt.lyric_index {
+                                ctx.rt.lyric_index = idx;
+                                ctx.page_dirty = true;
+                                sync_dirty_surfaces(ctx);
+                            }
                         }
                     }
                 });
@@ -1055,14 +1257,23 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
             APP.with(|cell| {
                 if let Some(ref mut ctx) = *cell.borrow_mut() {
                     let _ = KillTimer(hwnd, TIMER_COLLAPSE);
-                    let dx = px / ctx.dpi_scale;
-                    let dy = py / ctx.dpi_scale;
-                    let page_x = (FIXED_WIN_W_DIP - 520.0) * 0.5;
-                    let top_y = if ctx.state.settings.notch_style == "Floating" { 8.0 } else { 0.0 };
-                    let lx = dx - page_x;
-                    let ly = dy - top_y;
+                    let (lx, ly) = window_px_to_page_dip(ctx, px, py);
                     ctx.rt.hover_x = lx;
                     ctx.rt.hover_y = ly;
+
+                    // Live volume slider dragging (1% precision)
+                    if let Some((bar_x, bar_w)) = ctx.dragging_volume {
+                        let ratio = ((lx - bar_x) / bar_w.max(1.0)).clamp(0.0, 1.0);
+                        let pct = (ratio * 100.0).round() as i32;
+                        if pct != ctx.rt.volume_pct {
+                            ctx.rt.volume_pct = pct;
+                            ctx.rt.muted = pct == 0;
+                            services::set_master_volume(pct);
+                            ctx.page_dirty = true;
+                            sync_dirty_surfaces(ctx);
+                        }
+                        return;
+                    }
 
                     let exp_h = notch::geometry::expanded_geom(ctx.sm.expanded_kind).h;
                     let new_dots_hov = ctx.sm.is_expanded() && ly >= exp_h - 32.0 && ly <= exp_h + 4.0;
@@ -1078,6 +1289,7 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                         ctx.page_dirty = true;
                         ctx.blur_dirty = true;
                         sync_dirty_surfaces(ctx);
+                        sync_lyrics_timer(ctx);
                         start_animation(ctx);
                     }
                     if !ctx.mouse_tracked {
@@ -1098,6 +1310,9 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
             APP.with(|cell| {
                 if let Some(ref mut ctx) = *cell.borrow_mut() {
                     ctx.mouse_tracked = false;
+                    if ctx.dragging_volume.is_some() {
+                        return;
+                    }
                     if ctx.rt.dots_hovered {
                         ctx.rt.dots_hovered = false;
                         ctx.page_dirty = true;
@@ -1119,17 +1334,29 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                 if let Some(ref mut ctx) = *cell.borrow_mut() {
                     if !ctx.sm.is_expanded() {
                         handle_notch_action(ctx, NotchAction::ToggleExpand);
+                        sync_lyrics_timer(ctx);
                         return;
                     }
-                    let dx = px / ctx.dpi_scale;
-                    let dy = py / ctx.dpi_scale;
-                    let page_x = (FIXED_WIN_W_DIP - 520.0) * 0.5;
-                    let top_y = if ctx.state.settings.notch_style == "Floating" { 8.0 } else { 0.0 };
-                    let lx = dx - page_x;
-                    let ly = dy - top_y;
+                    let (lx, ly) = window_px_to_page_dip(ctx, px, py);
+                    ctx.rt.hover_x = lx;
+                    ctx.rt.hover_y = ly;
                     let act = ctx.hits.iter().find(|h| h.contains(lx, ly)).map(|h| h.action.clone());
                     if let Some(action) = act {
+                        let is_vol = matches!(action, NotchAction::VolumeSlider { .. });
                         handle_notch_action(ctx, action);
+                        if is_vol {
+                            let _ = SetCapture(hwnd);
+                        }
+                    }
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            APP.with(|cell| {
+                if let Some(ref mut ctx) = *cell.borrow_mut() {
+                    if ctx.dragging_volume.take().is_some() {
+                        let _ = ReleaseCapture();
                     }
                 }
             });
@@ -1273,12 +1500,113 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
             return LRESULT(0);
         }
         WM_OCR_DONE => {
-            if let Some(txt) = services::read_clipboard_text() {
+            let txt = PENDING_OCR
+                .get_or_init(|| Mutex::new(None))
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take())
+                .or_else(services::read_clipboard_text);
+            if let Some(t) = txt {
                 APP.with(|cell| {
                     if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        ctx.rt.tools_result = txt.chars().take(180).collect();
+                        ctx.rt.tools_result = t.chars().take(180).collect();
                         ctx.page_dirty = true;
-                        show_hud_pill(ctx, "OCR copied to clipboard");
+                        sync_dirty_surfaces(ctx);
+                        if !t.starts_with("Smart OCR cancelled") && !t.starts_with("Area captured — no") {
+                            show_hud_pill(ctx, "OCR copied to clipboard");
+                        }
+                    }
+                });
+            }
+            return LRESULT(0);
+        }
+        WM_MEDIA_UPDATED => {
+            let sess = services::cached_media_session();
+            APP.with(|cell| {
+                if let Some(ref mut ctx) = *cell.borrow_mut() {
+                    if !sess.found {
+                        return;
+                    }
+                    let track_changed = sess.title != ctx.rt.track_title || sess.artist != ctx.rt.track_artist;
+                    let play_changed = sess.is_playing != ctx.rt.is_playing;
+                    ctx.rt.track_title = sess.title.clone();
+                    ctx.rt.track_artist = sess.artist.clone();
+                    ctx.rt.track_source = sess.source.clone();
+                    ctx.rt.is_playing = sess.is_playing;
+                    ctx.rt.track_pos_sec = sess.position_sec;
+                    ctx.rt.track_pos_updated = Instant::now();
+
+                    if track_changed {
+                        let key = format!("{}|{}", sess.artist.to_lowercase(), sess.title.to_lowercase());
+                        if ctx.rt.last_lyrics_key != key {
+                            ctx.rt.last_lyrics_key = key;
+                            ctx.rt.lyric_index = 0;
+                            trigger_lyrics_fetch(hwnd, sess.artist.clone(), sess.title.clone());
+                        }
+                    } else if !ctx.rt.lyrics.is_empty() {
+                        ctx.rt.lyric_index = services::active_lyric_index(
+                            &ctx.rt.lyrics,
+                            sess.position_sec,
+                            ctx.state.settings.lyrics_lead_sec,
+                        );
+                    }
+
+                    if track_changed || play_changed {
+                        let ck = compute_compact_kind(&ctx.state, &ctx.rt);
+                        ctx.sm.set_compact_kind(ck);
+                        ctx.comp.set_equalizer_playing(ctx.rt.is_playing, ck != CompactKind::Minimal);
+                        sync_lyrics_timer(ctx);
+                        ctx.compact_dirty = true;
+                        ctx.page_dirty = true;
+                        sync_dirty_surfaces(ctx);
+                        apply_compositor_frame(ctx);
+                    }
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_LYRICS_UPDATED => {
+            let payload = PENDING_LYRICS
+                .get_or_init(|| Mutex::new(None))
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take());
+            if let Some((artist, title, lines)) = payload {
+                APP.with(|cell| {
+                    if let Some(ref mut ctx) = *cell.borrow_mut() {
+                        if ctx.rt.track_artist.eq_ignore_ascii_case(&artist)
+                            && ctx.rt.track_title.eq_ignore_ascii_case(&title)
+                        {
+                            ctx.rt.lyrics = lines;
+                            ctx.rt.lyric_index = services::active_lyric_index(
+                                &ctx.rt.lyrics,
+                                ctx.rt.estimated_track_pos_sec(),
+                                ctx.state.settings.lyrics_lead_sec,
+                            );
+                            sync_lyrics_timer(ctx);
+                            ctx.page_dirty = true;
+                            sync_dirty_surfaces(ctx);
+                        }
+                    }
+                });
+            }
+            return LRESULT(0);
+        }
+        WM_ICS_UPDATED => {
+            let events = PENDING_ICS
+                .get_or_init(|| Mutex::new(None))
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take());
+            if let Some(evs) = events {
+                APP.with(|cell| {
+                    if let Some(ref mut ctx) = *cell.borrow_mut() {
+                        let count = evs.len();
+                        ctx.state.events = evs;
+                        save_state(&ctx.state);
+                        ctx.page_dirty = true;
+                        sync_dirty_surfaces(ctx);
+                        show_hud_pill(ctx, format!("Synced {count} iCal events"));
                     }
                 });
             }

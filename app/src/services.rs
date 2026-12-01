@@ -1,12 +1,18 @@
-use crate::model::LyricLine;
-use chrono::{Datelike, Local, Timelike, Utc};
+use crate::model::{CalendarEventItem, LyricLine};
+use chrono::{Datelike, Local, NaiveDate, Timelike, Utc};
 use std::collections::HashMap;
-use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+use windows::Win32::Media::Audio::{
+    eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator, PlaySoundW, SND_ASYNC,
+    SND_MEMORY, SND_NODEFAULT,
+};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
@@ -16,29 +22,71 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
+use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     keybd_event, GetKeyState, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VK_CAPITAL,
     VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowTextW, IsWindowVisible,
-};
+use windows::Win32::UI::WindowsAndMessaging::MB_OK;
 
 const CF_UNICODETEXT: u32 = 13;
 
-// ==================== MEDIA KEYS & CORE AUDIO VOLUME ====================
+// ==================== MEDIA KEYS, SMTC CONTROL & CORE AUDIO VOLUME ====================
 pub fn send_media_play_pause() {
-    send_vk(VK_MEDIA_PLAY_PAUSE.0 as u8);
+    std::thread::spawn(|| {
+        if !smtc_command(|s| s.TryTogglePlayPauseAsync().and_then(|op| op.get()).unwrap_or(false)) {
+            send_vk(VK_MEDIA_PLAY_PAUSE.0 as u8);
+        }
+    });
+}
+
+pub fn send_media_pause() {
+    std::thread::spawn(|| {
+        if !smtc_command(|s| s.TryPauseAsync().and_then(|op| op.get()).unwrap_or(false)) {
+            send_vk(VK_MEDIA_PLAY_PAUSE.0 as u8);
+        }
+    });
 }
 
 pub fn send_media_next() {
-    send_vk(VK_MEDIA_NEXT_TRACK.0 as u8);
+    std::thread::spawn(|| {
+        if !smtc_command(|s| s.TrySkipNextAsync().and_then(|op| op.get()).unwrap_or(false)) {
+            send_vk(VK_MEDIA_NEXT_TRACK.0 as u8);
+        }
+    });
 }
 
 pub fn send_media_prev() {
-    send_vk(VK_MEDIA_PREV_TRACK.0 as u8);
+    std::thread::spawn(|| {
+        if !smtc_command(|s| s.TrySkipPreviousAsync().and_then(|op| op.get()).unwrap_or(false)) {
+            send_vk(VK_MEDIA_PREV_TRACK.0 as u8);
+        }
+    });
+}
+
+fn smtc_command<F>(f: F) -> bool
+where
+    F: FnOnce(&windows::Media::Control::GlobalSystemMediaTransportControlsSession) -> bool,
+{
+    unsafe {
+        let _ = RoInitialize(RO_INIT_MULTITHREADED);
+    }
+    let ok = (|| -> Option<bool> {
+        let mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+            .ok()?
+            .get()
+            .ok()?;
+        let session = mgr.GetCurrentSession().ok()?;
+        Some(f(&session))
+    })()
+    .unwrap_or(false);
+    unsafe {
+        RoUninitialize();
+    }
+    ok
 }
 
 fn send_vk(vk: u8) {
@@ -73,6 +121,9 @@ pub fn set_master_volume(percent: i32) {
         unsafe {
             let scalar = (percent.clamp(0, 100) as f32) / 100.0;
             let _ = ep.SetMasterVolumeLevelScalar(scalar, std::ptr::null());
+            if percent > 0 {
+                let _ = ep.SetMute(false, std::ptr::null());
+            }
         }
     }
 }
@@ -86,7 +137,67 @@ pub fn toggle_mute() {
     }
 }
 
-// ==================== SYSTEM STATUS (BATTERY, CAPS, FULLSCREEN, CLIPBOARD) ====================
+// ==================== GENTLE REMINDER CHIME (IN-MEMORY SYNTHESIZED WAV) ====================
+static CHIME_WAV: OnceLock<Vec<u8>> = OnceLock::new();
+
+fn build_gentle_chime_wav() -> Vec<u8> {
+    let sample_rate: u32 = 22050;
+    let duration_sec = 0.55_f32;
+    let num_samples = (sample_rate as f32 * duration_sec) as usize;
+    let data_len = (num_samples * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+
+    let pi2 = std::f32::consts::TAU;
+    for i in 0..num_samples {
+        let t = i as f32 / sample_rate as f32;
+        // Soft two-note chime (C6 -> E6) with exponential decay
+        let n1 = (pi2 * 1046.5 * t).sin() * (-t * 6.5).exp();
+        let t2 = (t - 0.14).max(0.0);
+        let n2 = if t >= 0.14 {
+            (pi2 * 1318.5 * t2).sin() * (-t2 * 5.8).exp()
+        } else {
+            0.0
+        };
+        let env = (t / 0.012).min(1.0);
+        let sample = ((n1 * 0.24 + n2 * 0.22) * env).clamp(-0.95, 0.95);
+        let s16 = (sample * 32767.0) as i16;
+        wav.extend_from_slice(&s16.to_le_bytes());
+    }
+    wav
+}
+
+pub fn play_reminder_chime(enabled: bool) {
+    if !enabled {
+        return;
+    }
+    let wav = CHIME_WAV.get_or_init(build_gentle_chime_wav);
+    unsafe {
+        let ok = PlaySoundW(
+            PCWSTR(wav.as_ptr() as *const u16),
+            None,
+            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+        )
+        .as_bool();
+        if !ok {
+            let _ = MessageBeep(MB_OK);
+        }
+    }
+}
+
+// ==================== SYSTEM STATUS (BATTERY, CAPS, CLIPBOARD) ====================
 pub fn is_caps_lock_on() -> bool {
     unsafe { (GetKeyState(VK_CAPITAL.0 as i32) & 0x0001) != 0 }
 }
@@ -153,88 +264,141 @@ pub fn write_clipboard_text(text: &str) {
     }
 }
 
-// ==================== ACTIVE MEDIA SESSION DETECTION ====================
+// ==================== WINRT SMTC MEDIA SESSION DETECTION ====================
 #[derive(Debug, Clone)]
 pub struct MediaSession {
     pub title: String,
     pub artist: String,
     pub source: String,
+    pub is_playing: bool,
+    pub position_sec: f64,
+    #[allow(dead_code)]
+    pub duration_sec: f64,
     pub found: bool,
 }
 
+impl Default for MediaSession {
+    fn default() -> Self {
+        Self {
+            title: "Midnight Lo-Fi".into(),
+            artist: "Ambient Studio".into(),
+            source: "Ready".into(),
+            is_playing: false,
+            position_sec: 0.0,
+            duration_sec: 0.0,
+            found: false,
+        }
+    }
+}
+
+static MEDIA_CACHE: OnceLock<Mutex<MediaSession>> = OnceLock::new();
+
+pub fn cached_media_session() -> MediaSession {
+    MEDIA_CACHE
+        .get_or_init(|| Mutex::new(MediaSession::default()))
+        .lock()
+        .unwrap()
+        .clone()
+}
+
+/// Polls Windows WinRT GlobalSystemMediaTransportControlsSessionManager on a background thread
+/// so IAsyncOperation::get() never stalls the UI thread.
+pub fn refresh_media_session_bg<F: FnOnce(MediaSession) + Send + 'static>(on_done: F) {
+    std::thread::spawn(move || {
+        let sess = detect_active_media_session();
+        if let Ok(mut guard) = MEDIA_CACHE.get_or_init(|| Mutex::new(MediaSession::default())).lock() {
+            *guard = sess.clone();
+        }
+        on_done(sess);
+    });
+}
+
 pub fn detect_active_media_session() -> MediaSession {
-    let mut found: Option<MediaSession> = None;
-
-    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        if !IsWindowVisible(hwnd).as_bool() {
-            return BOOL(1);
-        }
-        let mut buf = [0u16; 256];
-        let len = GetWindowTextW(hwnd, &mut buf) as usize;
-        if len == 0 {
-            return BOOL(1);
-        }
-        let title = String::from_utf16_lossy(&buf[..len]);
-        let slot = &mut *(lparam.0 as *mut Option<MediaSession>);
-
-        if let Some(clean) = title.strip_suffix(" - YouTube Music") {
-            *slot = Some(split_artist_track(clean, "YouTube Music"));
-            return BOOL(0);
-        }
-        if let Some(clean) = title.strip_suffix(" - YouTube") {
-            if !clean.eq_ignore_ascii_case("YouTube") {
-                *slot = Some(split_artist_track(clean, "YouTube"));
-                return BOOL(0);
-            }
-        }
-        if let Some(clean) = title.strip_suffix(" - VLC media player") {
-            *slot = Some(MediaSession {
-                title: clean.trim().to_string(),
-                artist: "VLC Media Player".into(),
-                source: "VLC".into(),
-                found: true,
-            });
-            return BOOL(0);
-        }
-        if title.contains(" • Spotify") || title.ends_with(" - Spotify") {
-            let clean = title.split('•').next().unwrap_or(&title).trim();
-            *slot = Some(split_artist_track(clean, "Spotify"));
-            return BOOL(0);
-        }
-        BOOL(1)
-    }
-
     unsafe {
-        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut found as *mut _ as isize));
+        let _ = RoInitialize(RO_INIT_MULTITHREADED);
     }
-
-    found.unwrap_or(MediaSession {
-        title: "Midnight Lo-Fi".into(),
-        artist: "Ambient Studio".into(),
-        source: "Ready".into(),
-        found: false,
-    })
-}
-
-fn split_artist_track(raw: &str, source: &str) -> MediaSession {
-    if let Some((artist, track)) = raw.split_once(" - ") {
-        MediaSession {
-            title: track.trim().to_string(),
+    let res = (|| -> Option<MediaSession> {
+        let mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+            .ok()?
+            .get()
+            .ok()?;
+        let session = mgr.GetCurrentSession().ok()?;
+        let props = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
+        let title = props.Title().ok()?.to_string();
+        if title.trim().is_empty() {
+            return None;
+        }
+        let artist = props
+            .Artist()
+            .ok()
+            .map(|a| a.to_string())
+            .filter(|a| !a.trim().is_empty())
+            .unwrap_or_else(|| "Unknown Artist".into());
+        let playing = session
+            .GetPlaybackInfo()
+            .ok()
+            .and_then(|info| info.PlaybackStatus().ok())
+            .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+            .unwrap_or(false);
+        let (pos_sec, dur_sec) = session
+            .GetTimelineProperties()
+            .ok()
+            .map(|tl| {
+                let p = tl.Position().map(|t| t.Duration as f64 / 10_000_000.0).unwrap_or(0.0);
+                let d = tl.EndTime().map(|t| t.Duration as f64 / 10_000_000.0).unwrap_or(0.0);
+                (p.max(0.0), d.max(0.0))
+            })
+            .unwrap_or((0.0, 0.0));
+        let raw_src = session
+            .SourceAppUserModelId()
+            .ok()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let source = friendly_source_name(&raw_src);
+        Some(MediaSession {
+            title: title.trim().to_string(),
             artist: artist.trim().to_string(),
-            source: source.to_string(),
+            source,
+            is_playing: playing,
+            position_sec: pos_sec,
+            duration_sec: dur_sec,
             found: true,
-        }
+        })
+    })();
+    unsafe {
+        RoUninitialize();
+    }
+    res.unwrap_or_default()
+}
+
+fn friendly_source_name(aumid: &str) -> String {
+    let low = aumid.to_lowercase();
+    if low.contains("spotify") {
+        "Spotify".into()
+    } else if low.contains("chrome") {
+        "Chrome".into()
+    } else if low.contains("msedge") || low.contains("edge") {
+        "Edge".into()
+    } else if low.contains("firefox") {
+        "Firefox".into()
+    } else if low.contains("applemusic") || low.contains("itunes") {
+        "Apple Music".into()
+    } else if low.contains("vlc") {
+        "VLC".into()
+    } else if low.contains("zune") || low.contains("mediaplayer") {
+        "Media Player".into()
+    } else if low.is_empty() {
+        "Media".into()
     } else {
-        MediaSession {
-            title: raw.trim().to_string(),
-            artist: source.to_string(),
-            source: source.to_string(),
-            found: true,
-        }
+        aumid
+            .rsplit(['\\', '/', '.', '!'])
+            .find(|s| !s.is_empty() && !s.eq_ignore_ascii_case("exe") && !s.eq_ignore_ascii_case("app"))
+            .unwrap_or("Media")
+            .to_string()
     }
 }
 
-// ==================== SYNCED LYRICS ====================
+// ==================== SYNCED LYRICS (LRCLIB.NET) ====================
 pub fn default_demo_lyrics() -> Vec<LyricLine> {
     vec![
         LyricLine { time_sec: 0.0, text: "Soft city lights glowing through the glass".into() },
@@ -245,9 +409,122 @@ pub fn default_demo_lyrics() -> Vec<LyricLine> {
     ]
 }
 
+static LYRICS_CACHE: OnceLock<Mutex<HashMap<String, Vec<LyricLine>>>> = OnceLock::new();
+
+pub fn parse_lrc(lrc: &str) -> Vec<LyricLine> {
+    let mut lines = Vec::new();
+    for raw in lrc.lines() {
+        let mut rest = raw.trim();
+        let mut times = Vec::new();
+        while rest.starts_with('[') {
+            if let Some(end) = rest.find(']') {
+                let tag = &rest[1..end];
+                if let Some((mm, ss)) = tag.split_once(':') {
+                    if let (Ok(m), Ok(s)) = (mm.trim().parse::<f64>(), ss.trim().parse::<f64>()) {
+                        times.push(m * 60.0 + s);
+                    }
+                }
+                rest = rest[end + 1..].trim_start();
+            } else {
+                break;
+            }
+        }
+        let txt = rest.trim();
+        if !txt.is_empty() && !times.is_empty() {
+            for t in times {
+                lines.push(LyricLine {
+                    time_sec: t,
+                    text: txt.to_string(),
+                });
+            }
+        }
+    }
+    lines.sort_by(|a, b| a.time_sec.partial_cmp(&b.time_sec).unwrap_or(std::cmp::Ordering::Equal));
+    lines
+}
+
+pub fn active_lyric_index(lines: &[LyricLine], pos_sec: f64, lead_sec: f32) -> usize {
+    if lines.is_empty() {
+        return 0;
+    }
+    let effective = (pos_sec + lead_sec as f64).max(0.0);
+    let mut idx = 0;
+    for (i, line) in lines.iter().enumerate() {
+        if line.time_sec <= effective {
+            idx = i;
+        } else {
+            break;
+        }
+    }
+    idx
+}
+
+pub fn cached_lyrics(artist: &str, title: &str) -> Option<Vec<LyricLine>> {
+    let key = format!("{}|{}", artist.to_lowercase(), title.to_lowercase());
+    LYRICS_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()?
+        .get(&key)
+        .cloned()
+}
+
+pub fn fetch_lyrics_lrclib_bg<F: FnOnce(String, String, Vec<LyricLine>) + Send + 'static>(
+    artist: String,
+    title: String,
+    on_done: F,
+) {
+    let key = format!("{}|{}", artist.to_lowercase(), title.to_lowercase());
+    if let Some(existing) = cached_lyrics(&artist, &title) {
+        on_done(artist, title, existing);
+        return;
+    }
+    std::thread::spawn(move || {
+        let path = format!(
+            "/api/get?artist_name={}&track_name={}",
+            url_encode(&artist),
+            url_encode(&title)
+        );
+        let mut parsed: Vec<LyricLine> = Vec::new();
+        if let Some(json) = https_get("lrclib.net", &path) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
+                if let Some(synced) = v["syncedLyrics"].as_str() {
+                    parsed = parse_lrc(synced);
+                }
+                if parsed.is_empty() {
+                    if let Some(plain) = v["plainLyrics"].as_str() {
+                        parsed = plain
+                            .lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .enumerate()
+                            .map(|(i, l)| LyricLine {
+                                time_sec: i as f64 * 4.0,
+                                text: l.to_string(),
+                            })
+                            .collect();
+                    }
+                }
+            }
+        }
+        if parsed.is_empty() {
+            parsed = vec![LyricLine {
+                time_sec: 0.0,
+                text: format!("No synced lyrics found for {title}"),
+            }];
+        }
+        if let Ok(mut map) = LYRICS_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+            map.insert(key, parsed.clone());
+        }
+        on_done(artist, title, parsed);
+    });
+}
+
 // ==================== WINHTTP HELPER (ZERO EXTRA CRATES) ====================
 pub fn https_get(host: &str, path: &str) -> Option<String> {
-    let agent: Vec<u16> = "Intip/1.0 (Windows Native Rust)\0".encode_utf16().collect();
+    let agent: Vec<u16> = "Intip/1.2 (Windows Native Rust; https://github.com/intip)\0"
+        .encode_utf16()
+        .collect();
     let host_w: Vec<u16> = host.encode_utf16().chain(std::iter::once(0)).collect();
     let path_w: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     let verb_w: Vec<u16> = "GET\0".encode_utf16().collect();
@@ -355,12 +632,12 @@ pub fn translate_online(text: &str, from: &str, to: &str) -> String {
     "Offline — connect to internet to translate.".into()
 }
 
-// ==================== WEATHER & MOON & WORLD CLOCK ====================
+// ==================== WEATHER & MOON & WORLD CLOCK (SEGOE FLUENT GLYPHS, ZERO EMOJI) ====================
 #[derive(Debug, Clone)]
 pub struct WeatherSnapshot {
     pub temp_c: i32,
     pub summary: String,
-    pub icon: String,
+    pub glyph: String, // Segoe Fluent Icons glyph
 }
 
 static WEATHER_CACHE: OnceLock<Mutex<WeatherSnapshot>> = OnceLock::new();
@@ -371,7 +648,7 @@ pub fn cached_weather() -> WeatherSnapshot {
             Mutex::new(WeatherSnapshot {
                 temp_c: 29,
                 summary: "Partly cloudy".into(),
-                icon: "⛅".into(),
+                glyph: "\u{E753}".into(),
             })
         })
         .lock()
@@ -392,22 +669,22 @@ pub fn refresh_weather_bg(lat: f64, lon: f64) {
                         let code = ts0["data"]["next_1_hours"]["summary"]["symbol_code"]
                             .as_str()
                             .unwrap_or("partlycloudy");
-                        let (summary, icon) = if code.contains("rain") {
-                            ("Rain", "🌧")
+                        let (summary, glyph) = if code.contains("rain") {
+                            ("Rain", "\u{E9C4}")
                         } else if code.contains("thunder") {
-                            ("Storm", "⛈")
+                            ("Storm", "\u{E945}")
                         } else if code.contains("cloudy") && !code.contains("partly") {
-                            ("Cloudy", "☁")
+                            ("Cloudy", "\u{E753}")
                         } else if code.contains("clear") {
-                            ("Clear sky", "☀")
+                            ("Clear sky", "\u{E706}")
                         } else {
-                            ("Partly cloudy", "⛅")
+                            ("Partly cloudy", "\u{E753}")
                         };
                         if let Some(lock) = WEATHER_CACHE.get() {
                             if let Ok(mut w) = lock.lock() {
                                 w.temp_c = temp.round() as i32;
                                 w.summary = summary.into();
-                                w.icon = icon.into();
+                                w.glyph = glyph.into();
                             }
                         }
                     }
@@ -417,9 +694,10 @@ pub fn refresh_weather_bg(lat: f64, lon: f64) {
     });
 }
 
+/// Returns `(phase_name, segoe_fluent_glyph, illumination_pct)` — zero emojis.
 pub fn moon_phase() -> (&'static str, &'static str, i32) {
     const SYNODIC: f64 = 29.53058867;
-    let known = chrono::NaiveDate::from_ymd_opt(2000, 1, 6)
+    let known = NaiveDate::from_ymd_opt(2000, 1, 6)
         .unwrap()
         .and_hms_opt(18, 14, 0)
         .unwrap()
@@ -428,24 +706,24 @@ pub fn moon_phase() -> (&'static str, &'static str, i32) {
     let age = ((days % SYNODIC) + SYNODIC) % SYNODIC;
     let phase = age / SYNODIC;
     let illum = ((1.0 - (2.0 * std::f64::consts::PI * phase).cos()) * 50.0).round() as i32;
-    let (name, icon) = if !(0.03..=0.97).contains(&phase) {
-        ("New Moon", "🌑")
+    let (name, glyph) = if !(0.03..=0.97).contains(&phase) {
+        ("New Moon", "\u{EA3A}")
     } else if phase < 0.22 {
-        ("Waxing Crescent", "🌒")
+        ("Waxing Crescent", "\u{E708}")
     } else if phase < 0.28 {
-        ("First Quarter", "🌓")
+        ("First Quarter", "\u{F0CE}")
     } else if phase < 0.47 {
-        ("Waxing Gibbous", "🌔")
+        ("Waxing Gibbous", "\u{F0CE}")
     } else if phase < 0.53 {
-        ("Full Moon", "🌕")
+        ("Full Moon", "\u{EA3B}")
     } else if phase < 0.72 {
-        ("Waning Gibbous", "🌖")
+        ("Waning Gibbous", "\u{F0CE}")
     } else if phase < 0.78 {
-        ("Last Quarter", "🌗")
+        ("Last Quarter", "\u{F0CE}")
     } else {
-        ("Waning Crescent", "🌘")
+        ("Waning Crescent", "\u{E708}")
     };
-    (name, icon, illum)
+    (name, glyph, illum)
 }
 
 pub const WORLD_CITIES: &[(&str, i32)] = &[
@@ -470,6 +748,120 @@ pub fn world_clock_time(city: &str) -> String {
         .unwrap_or(0);
     let dt = Utc::now() + chrono::Duration::hours(offset as i64);
     dt.format("%H:%M").to_string()
+}
+
+// ==================== ICAL (.ICS) PARSER & LOADER ====================
+/// Parses RFC 5545 `.ics` calendar text and returns events matching `today` (or upcoming 7 days).
+pub fn parse_ics_events(ics_text: &str, today: NaiveDate) -> Vec<CalendarEventItem> {
+    // Unfold RFC 5545 continuation lines (\r\n + space/tab)
+    let mut unfolded = String::with_capacity(ics_text.len());
+    for line in ics_text.replace("\r\n", "\n").lines() {
+        if let Some(rest) = line.strip_prefix(' ').or_else(|| line.strip_prefix('\t')) {
+            unfolded.push_str(rest);
+        } else {
+            if !unfolded.is_empty() {
+                unfolded.push('\n');
+            }
+            unfolded.push_str(line);
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut in_event = false;
+    let mut summary = String::new();
+    let mut dtstart = String::new();
+    let mut dtend = String::new();
+
+    for line in unfolded.lines() {
+        let trimmed = line.trim();
+        if trimmed.eq_ignore_ascii_case("BEGIN:VEVENT") {
+            in_event = true;
+            summary.clear();
+            dtstart.clear();
+            dtend.clear();
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("END:VEVENT") {
+            if in_event && !summary.is_empty() && !dtstart.is_empty() {
+                if let Some((date, start_hhmm)) = parse_ics_datetime(&dtstart) {
+                    let delta = (date - today).num_days();
+                    if (0..=7).contains(&delta) {
+                        let end_hhmm = parse_ics_datetime(&dtend).and_then(|(_, t)| t);
+                        let time_label = match (start_hhmm, end_hhmm) {
+                            (Some(s), Some(e)) if delta == 0 => format!("{s} - {e}"),
+                            (Some(s), None) if delta == 0 => s,
+                            (Some(s), _) => format!("{} {s}", date.format("%a %d")),
+                            (None, _) if delta == 0 => "All day".into(),
+                            (None, _) => format!("{} · All day", date.format("%a %d")),
+                        };
+                        out.push(CalendarEventItem {
+                            title: summary.replace("\\,", ",").replace("\\n", " "),
+                            time_label,
+                            source: "iCal".into(),
+                        });
+                    }
+                }
+            }
+            in_event = false;
+            continue;
+        }
+        if !in_event {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let key = k.split(';').next().unwrap_or("").to_uppercase();
+            match key.as_str() {
+                "SUMMARY" => summary = v.trim().to_string(),
+                "DTSTART" => dtstart = v.trim().to_string(),
+                "DTEND" => dtend = v.trim().to_string(),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn parse_ics_datetime(raw: &str) -> Option<(NaiveDate, Option<String>)> {
+    let s = raw.trim().trim_end_matches('Z');
+    if s.len() < 8 {
+        return None;
+    }
+    let y: i32 = s.get(0..4)?.parse().ok()?;
+    let m: u32 = s.get(4..6)?.parse().ok()?;
+    let d: u32 = s.get(6..8)?.parse().ok()?;
+    let date = NaiveDate::from_ymd_opt(y, m, d)?;
+    if s.len() >= 13 && s.as_bytes()[8] == b'T' {
+        let hh: u32 = s.get(9..11)?.parse().ok()?;
+        let mm: u32 = s.get(11..13)?.parse().ok()?;
+        return Some((date, Some(format!("{:02}:{:02}", hh.min(23), mm.min(59)))));
+    }
+    Some((date, None))
+}
+
+pub fn load_ics_events_bg<F: FnOnce(Vec<CalendarEventItem>) + Send + 'static>(
+    source: String,
+    on_done: F,
+) {
+    if source.trim().is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let text = if let Some(rest) = source.strip_prefix("https://") {
+            let (host, path) = match rest.find('/') {
+                Some(idx) => (&rest[..idx], &rest[idx..]),
+                None => (rest, "/"),
+            };
+            https_get(host, path)
+        } else {
+            std::fs::read_to_string(&source).ok()
+        };
+        if let Some(ics) = text {
+            let events = parse_ics_events(&ics, Local::now().date_naive());
+            if !events.is_empty() {
+                on_done(events);
+            }
+        }
+    });
 }
 
 // ==================== PRAYER TIMES (OFFLINE SOLAR MATH) ====================
@@ -600,25 +992,57 @@ fn hours_to_min(h: f64) -> i32 {
     (fix_hour(h) * 60.0).round().clamp(0.0, 1439.0) as i32
 }
 
-// ==================== MATH, UNIT & CURRENCY EVALUATOR ====================
-fn rates_per_usd() -> HashMap<&'static str, f64> {
+// ==================== MATH, UNIT & LIVE CURRENCY EVALUATOR ====================
+static FX_RATES: OnceLock<Mutex<HashMap<String, f64>>> = OnceLock::new();
+
+fn default_fx_rates() -> HashMap<String, f64> {
     HashMap::from([
-        ("USD", 1.0),
-        ("IDR", 16205.0),
-        ("EUR", 0.92),
-        ("GBP", 0.79),
-        ("JPY", 154.0),
-        ("SGD", 1.34),
-        ("MYR", 4.45),
-        ("AUD", 1.54),
-        ("CAD", 1.40),
-        ("CNY", 7.25),
-        ("KRW", 1395.0),
-        ("INR", 84.5),
-        ("THB", 34.5),
-        ("SAR", 3.75),
-        ("AED", 3.67),
+        ("USD".into(), 1.0),
+        ("IDR".into(), 16205.0),
+        ("EUR".into(), 0.92),
+        ("GBP".into(), 0.79),
+        ("JPY".into(), 154.0),
+        ("SGD".into(), 1.34),
+        ("MYR".into(), 4.45),
+        ("AUD".into(), 1.54),
+        ("CAD".into(), 1.40),
+        ("CNY".into(), 7.25),
+        ("KRW".into(), 1395.0),
+        ("INR".into(), 84.5),
+        ("THB".into(), 34.5),
+        ("SAR".into(), 3.75),
+        ("AED".into(), 3.67),
     ])
+}
+
+/// Fetches live USD-based exchange rates in background (open.er-api.com) with instant offline fallback.
+pub fn refresh_currency_rates_bg() {
+    let _ = FX_RATES.get_or_init(|| Mutex::new(default_fx_rates()));
+    std::thread::spawn(|| {
+        if let Some(json) = https_get("open.er-api.com", "/v6/latest/USD") {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
+                if let Some(obj) = v["rates"].as_object() {
+                    if let Ok(mut guard) = FX_RATES.get_or_init(|| Mutex::new(default_fx_rates())).lock() {
+                        for (code, rate_val) in obj {
+                            if let Some(r) = rate_val.as_f64() {
+                                if r.is_finite() && r > 0.0 {
+                                    guard.insert(code.to_uppercase(), r);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn rates_per_usd() -> HashMap<String, f64> {
+    FX_RATES
+        .get_or_init(|| Mutex::new(default_fx_rates()))
+        .lock()
+        .unwrap()
+        .clone()
 }
 
 pub fn evaluate_smart_input(input: &str) -> Option<String> {
@@ -819,61 +1243,38 @@ fn eval_math(expr: &str) -> Option<f64> {
     if p.i == p.s.len() && v.is_finite() { Some(v) } else { None }
 }
 
-// ==================== SMART SCREEN OCR (WINDOWS BUILT-IN WINRT OCR) ====================
+// ==================== SMART SCREEN OCR (NATIVE WIN32 SNIP OVERLAY + WINRT OCR) ====================
 pub fn run_smart_ocr_async<F: FnOnce(String) + Send + 'static>(callback: F) {
-    std::thread::spawn(move || {
-        // Trigger Windows Snipping Tool capture into clipboard, or OCR current clipboard image
-        let ps = r#"
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-$tmp = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "intip_ocr.png")
-$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
-$g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-$g.Dispose()
-$bmp.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
-$bmp.Dispose()
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$null = [Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]
-$null = [Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
-$null = [Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime]
-$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
-Function Await($WinRtTask, $ResultType) {
-    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
-    $netTask = $asTask.Invoke($null, @($WinRtTask))
-    $netTask.Wait(-1) | Out-Null
-    $netTask.Result
-}
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($tmp)) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-$sbm = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-if ($null -eq $engine) { Write-Output 'No Windows OCR language installed.'; exit 0 }
-$res = Await ($engine.RecognizeAsync($sbm)) ([Windows.Media.Ocr.OcrResult])
-Write-Output $res.Text
-"#;
-        let out = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps])
-            .output();
-        let text = match out {
-            Ok(o) => {
-                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                if s.is_empty() {
-                    "Screen captured — no readable text detected.".into()
-                } else {
-                    let short: String = s.chars().take(180).collect();
-                    write_clipboard_text(&s);
-                    short
-                }
-            }
-            Err(_) => "Windows OCR unavailable.".into(),
-        };
-        callback(text);
-    });
+    crate::platform::ocr_snip::run_interactive_ocr_snip_async(callback);
 }
 
 pub fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_lrc_and_lead_offset() {
+        let sample = "[00:05.50]First line\n[00:12.00]Second line\n[00:20.25]Third line";
+        let lines = parse_lrc(sample);
+        assert_eq!(lines.len(), 3);
+        assert!((lines[0].time_sec - 5.5).abs() < 1e-6);
+        assert_eq!(active_lyric_index(&lines, 11.6, 0.0), 0);
+        // With 0.6s lead offset, 11.6 + 0.6 = 12.2 -> switches early to line 1
+        assert_eq!(active_lyric_index(&lines, 11.6, 0.6), 1);
+    }
+
+    #[test]
+    fn parse_ics_unfolded_events() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Team \r\n Standup\r\nDTSTART:20261201T093000\r\nDTEND:20261201T100000\r\nEND:VEVENT\r\nEND:VCALENDAR";
+        let today = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let evs = parse_ics_events(ics, today);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].title, "Team Standup");
+        assert_eq!(evs[0].time_label, "09:30 - 10:00");
+        assert_eq!(evs[0].source, "iCal");
+    }
 }

@@ -1,0 +1,37 @@
+use crate::platform::gfx::{rgba, D2dCanvas, FontWeight, TextAlign};
+use crate::ui::pages::{HitRegion, NotchAction, NotchRuntime};
+use crate::ui::theme::ThemeTokens;
+
+pub fn draw(canvas: &D2dCanvas<'_>, rt: &NotchRuntime, x: f32, y: f32, w: f32, h: f32, hits: &mut Vec<HitRegion>) {
+    canvas.fill_rounded_rect(x, y + 2.0, w - 122.0, 26.0, 8.0, rgba(255, 255, 255, 0.07));
+    canvas.draw_rounded_rect(x, y + 2.0, w - 122.0, 26.0, 8.0, 1.0, rgba(255, 255, 255, 0.14));
+    let inp = if rt.tools_input.is_empty() { "Type math, $100 to IDR, 10 km to mi…" } else { rt.tools_input.as_str() };
+    canvas.draw_text(inp, x + 10.0, y + 2.0, w - 140.0, 26.0, 11.0, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_primary());
+
+    canvas.fill_rounded_rect(x + w - 116.0, y + 2.0, 66.0, 26.0, 8.0, ThemeTokens::pill_bg());
+    canvas.draw_text("Translate", x + w - 116.0, y + 2.0, 66.0, 26.0, 10.0, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_primary());
+    hits.push(HitRegion { x: x + w - 116.0, y: y + 2.0, w: 66.0, h: 26.0, action: NotchAction::ToolsTranslate });
+
+    canvas.fill_rounded_rect(x + w - 46.0, y + 2.0, 46.0, 26.0, 8.0, ThemeTokens::pill_bg());
+    canvas.draw_text("OCR", x + w - 46.0, y + 2.0, 46.0, 26.0, 10.0, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_primary());
+    hits.push(HitRegion { x: x + w - 46.0, y: y + 2.0, w: 46.0, h: 26.0, action: NotchAction::LaunchOcr });
+
+    let cy = y + 34.0;
+    let ch = (h - 40.0).max(58.0);
+    canvas.fill_rounded_rect(x, cy, w, ch, 11.0, ThemeTokens::card_bg());
+    canvas.draw_text(&rt.tools_result, x + 12.0, cy + 8.0, w - 24.0, 26.0, 14.5, FontWeight::SemiBold, TextAlign::Left, true, ThemeTokens::text_primary());
+
+    let py = cy + ch - 24.0;
+    let mut px = x + 10.0;
+    for preset in ["10 km to mi", "(1250*0.15)+48", "$100 to IDR"] {
+        let pw = preset.len() as f32 * 5.6 + 14.0;
+        canvas.fill_rounded_rect(px, py, pw, 19.0, 6.0, rgba(255, 255, 255, 0.07));
+        canvas.draw_text(preset, px, py, pw, 19.0, 9.5, FontWeight::Normal, TextAlign::Center, false, ThemeTokens::text_secondary());
+        hits.push(HitRegion { x: px, y: py, w: pw, h: 19.0, action: NotchAction::ToolsPreset(preset.into()) });
+        px += pw + 6.0;
+    }
+
+    canvas.fill_rounded_rect(x + w - 56.0, py, 46.0, 19.0, 6.0, ThemeTokens::cta_bg());
+    canvas.draw_text("Copy", x + w - 56.0, py, 46.0, 19.0, 9.5, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::cta_fg());
+    hits.push(HitRegion { x: x + w - 56.0, y: py, w: 46.0, h: 19.0, action: NotchAction::ToolsCopyResult });
+}

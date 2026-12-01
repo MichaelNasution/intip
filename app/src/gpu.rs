@@ -422,7 +422,24 @@ impl GpuSurface {
         wrap: bool,
         color: D2D1_COLOR_F,
     ) {
-        let family: Vec<u16> = "Segoe UI Variable\0".encode_utf16().collect();
+        self.draw_text_font("Segoe UI", text, x, y, w, h, size, weight, align, wrap, color);
+    }
+
+    pub fn draw_text_font(
+        &self,
+        font_family: &str,
+        text: &str,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        size: f32,
+        weight: FontWeight,
+        align: TextAlign,
+        wrap: bool,
+        color: D2D1_COLOR_F,
+    ) {
+        let family: Vec<u16> = font_family.encode_utf16().chain(std::iter::once(0)).collect();
         let locale: Vec<u16> = "en-US\0".encode_utf16().collect();
         let dw_weight = match weight {
             FontWeight::Normal => DWRITE_FONT_WEIGHT_NORMAL,

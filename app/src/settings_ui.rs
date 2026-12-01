@@ -70,15 +70,16 @@ impl SettingsHit {
     }
 }
 
+// Segoe Fluent Icons (Windows 11) glyphs — zero emoji characters
 const SIDEBAR_TABS: &[(&str, &str)] = &[
-    ("⚙", "General"),
-    ("◫", "Pages"),
-    ("◐", "Appearance"),
-    ("♫", "Music & Lyrics"),
-    ("⊞", "Widgets"),
-    ("◷", "Focus & Water"),
-    ("☾", "Calendar & Prayer"),
-    ("❐", "Shelf, Tools & HUD"),
+    ("\u{E713}", "General"),
+    ("\u{E80A}", "Pages"),
+    ("\u{E790}", "Appearance"),
+    ("\u{E8D6}", "Music & Lyrics"),
+    ("\u{F0E2}", "Widgets"),
+    ("\u{E916}", "Focus & Water"),
+    ("\u{E787}", "Calendar & Prayer"),
+    ("\u{E945}", "Shelf, Tools & HUD"),
 ];
 
 /// Renders the separate dedicated native GPU Settings window (Direct2D + DirectComposition + DirectWrite).
@@ -101,22 +102,36 @@ pub fn render_settings_window(
     gpu.draw_text("Native Rust GPU · Free", 18.0, 38.0, side_w - 28.0, 15.0, 10.5, FontWeight::Normal, TextAlign::Left, false, rgba(100, 116, 139, 1.0));
 
     let mut ny = 68.0;
-    for (idx, (icon, label)) in SIDEBAR_TABS.iter().enumerate() {
+    for (idx, (glyph, label)) in SIDEBAR_TABS.iter().enumerate() {
         let active = idx == active_tab;
         if active {
             gpu.fill_rounded_rect(12.0, ny, side_w - 24.0, 32.0, 8.0, rgba(255, 255, 255, 0.12));
         }
-        gpu.draw_text(
-            &format!("{icon}  {label}"),
-            22.0,
+        let col = if active { rgba(255, 255, 255, 1.0) } else { rgba(156, 163, 175, 1.0) };
+        gpu.draw_text_font(
+            "Segoe Fluent Icons",
+            glyph,
+            20.0,
             ny,
-            side_w - 36.0,
+            18.0,
+            32.0,
+            12.5,
+            FontWeight::Normal,
+            TextAlign::Center,
+            false,
+            col,
+        );
+        gpu.draw_text(
+            label,
+            44.0,
+            ny,
+            side_w - 58.0,
             32.0,
             12.0,
             if active { FontWeight::SemiBold } else { FontWeight::Normal },
             TextAlign::Left,
             false,
-            if active { rgba(255, 255, 255, 1.0) } else { rgba(156, 163, 175, 1.0) },
+            col,
         );
         hits.push(SettingsHit { x: 12.0, y: ny, w: side_w - 24.0, h: 32.0, action: SettingsAction::SelectTab(idx) });
         ny += 36.0;
@@ -171,13 +186,16 @@ pub fn render_settings_window(
             for (idx, id) in enabled.iter().enumerate() {
                 let meta = page_meta(id);
                 gpu.fill_rounded_rect(cx, y, cw, 32.0, 9.0, rgba(255, 255, 255, 0.07));
-                gpu.draw_text(meta.title, cx + 12.0, y, 160.0, 32.0, 12.0, FontWeight::SemiBold, TextAlign::Left, false, rgba(255, 255, 255, 1.0));
+                gpu.draw_text_font("Segoe Fluent Icons", meta.glyph, cx + 10.0, y, 18.0, 32.0, 12.0, FontWeight::Normal, TextAlign::Center, false, rgba(148, 163, 184, 1.0));
+                gpu.draw_text(meta.title, cx + 32.0, y, 160.0, 32.0, 12.0, FontWeight::SemiBold, TextAlign::Left, false, rgba(255, 255, 255, 1.0));
                 if idx > 0 {
-                    draw_pill(gpu, cx + cw - 118.0, y + 5.0, 24.0, 22.0, "↑", false);
+                    gpu.fill_rounded_rect(cx + cw - 118.0, y + 5.0, 24.0, 22.0, 8.0, rgba(255, 255, 255, 0.08));
+                    gpu.draw_text_font("Segoe Fluent Icons", "\u{E74A}", cx + cw - 118.0, y + 5.0, 24.0, 22.0, 10.0, FontWeight::Normal, TextAlign::Center, false, rgba(226, 232, 240, 1.0));
                     hits.push(SettingsHit { x: cx + cw - 118.0, y: y + 5.0, w: 24.0, h: 22.0, action: SettingsAction::PageMoveUp(idx) });
                 }
                 if idx + 1 < enabled.len() {
-                    draw_pill(gpu, cx + cw - 90.0, y + 5.0, 24.0, 22.0, "↓", false);
+                    gpu.fill_rounded_rect(cx + cw - 90.0, y + 5.0, 24.0, 22.0, 8.0, rgba(255, 255, 255, 0.08));
+                    gpu.draw_text_font("Segoe Fluent Icons", "\u{E74B}", cx + cw - 90.0, y + 5.0, 24.0, 22.0, 10.0, FontWeight::Normal, TextAlign::Center, false, rgba(226, 232, 240, 1.0));
                     hits.push(SettingsHit { x: cx + cw - 90.0, y: y + 5.0, w: 24.0, h: 22.0, action: SettingsAction::PageMoveDown(idx) });
                 }
                 if enabled.len() > 1 {
@@ -198,7 +216,8 @@ pub fn render_settings_window(
                     break;
                 }
                 gpu.fill_rounded_rect(cx, y, cw, 30.0, 9.0, rgba(255, 255, 255, 0.035));
-                gpu.draw_text(meta.title, cx + 12.0, y, 180.0, 30.0, 11.5, FontWeight::Normal, TextAlign::Left, false, rgba(165, 175, 190, 1.0));
+                gpu.draw_text_font("Segoe Fluent Icons", meta.glyph, cx + 10.0, y, 18.0, 30.0, 11.5, FontWeight::Normal, TextAlign::Center, false, rgba(130, 145, 165, 1.0));
+                gpu.draw_text(meta.title, cx + 32.0, y, 180.0, 30.0, 11.5, FontWeight::Normal, TextAlign::Left, false, rgba(165, 175, 190, 1.0));
                 draw_pill(gpu, cx + cw - 66.0, y + 4.0, 56.0, 22.0, "+ Show", false);
                 hits.push(SettingsHit { x: cx + cw - 66.0, y: y + 4.0, w: 56.0, h: 22.0, action: SettingsAction::PageShow(meta.id.into()) });
                 y += 34.0;
