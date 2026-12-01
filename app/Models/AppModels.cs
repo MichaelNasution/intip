@@ -1,7 +1,7 @@
 using System.IO;
 using System.Text.Json;
 
-namespace NotchFlow.Models;
+namespace Intip.Models;
 
 public static class PageCatalog
 {
@@ -43,12 +43,13 @@ public class AppSettings
     // Pages (IN YOUR NOTCH order — not all features shown at once!)
     public List<string> EnabledPages { get; set; } = [.. PageCatalog.DefaultEnabled];
 
-    // Appearance & Behavior
+    // Appearance & Behavior (exact defaults from settings table 0x1401401c0)
     public bool FrostedGlass { get; set; } = true;
+    public int GlassTintPercent { get; set; } = 40;            // 0x28 = 40%
     public string ThemeStyle { get; set; } = "Obsidian";       // Obsidian, FrostedGlass, Midnight, WarmSlate
-    public string OpenTrigger { get; set; } = "Hover";         // Hover, Click
-    public bool ShowPageIconsOnHover { get; set; } = true;
-    public string AnimationSpeed { get; set; } = "Normal";     // Normal, Fast
+    public string OpenTrigger { get; set; } = "Hover";         // Hover (open_click=0), Click (1)
+    public bool ShowPageIconsOnHover { get; set; } = true;     // page_icons=1
+    public string AnimationSpeed { get; set; } = "Normal";     // Normal (0), Fast (1 -> dt * 1.35)
 
     // Music & Lyrics
     public bool ShowLyrics { get; set; } = true;
@@ -73,12 +74,12 @@ public class AppSettings
     public int WaterReminderMinutes { get; set; } = 45;
     public bool WaterReminderEnabled { get; set; } = true;
 
-    // To-Do & Calendar
+    // To-Do & Calendar (exact defaults from 0x1401401c0)
     public bool TodoReminderStart { get; set; } = true;
     public bool TodoReminderEnd { get; set; } = true;
-    public int TodoSnoozeMinutes { get; set; } = 10;           // 5, 10, 15
-    public bool CalendarWeekStartsMonday { get; set; } = true;
-    public string CalendarDefaultView { get; set; } = "Month"; // Month, Week
+    public int TodoSnoozeMinutes { get; set; } = 10;           // 5, 10, 15 (default 10)
+    public bool CalendarWeekStartsMonday { get; set; } = false; // week_monday=0 (Sunday)
+    public string CalendarDefaultView { get; set; } = "Month"; // calendar_week=0 (Month)
     public string CalendarIcsUrl { get; set; } = "";
 
     // Prayer
@@ -95,9 +96,9 @@ public class AppSettings
     public int MaxClipboardItems { get; set; } = 50;
     public bool RememberClipboardAfterRestart { get; set; } = true;
 
-    // HUD & Notifications
-    public bool ShowHudPills { get; set; } = true;
-    public bool ShowMessagePreview { get; set; } = true;
+    // HUD & Notifications (exact defaults from 0x1401401c0)
+    public bool ShowHudPills { get; set; } = true;             // notifications=1
+    public bool ShowMessagePreview { get; set; } = false;      // notification_preview=0 (private by default)
     public bool HudVolumeIndicator { get; set; } = true;
     public bool HudCapsLockIndicator { get; set; } = true;
 
@@ -215,7 +216,7 @@ public static class StateStore
 {
     private static readonly string DataDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "NotchFlow");
+        "Intip");
 
     private static readonly string StateFile = Path.Combine(DataDir, "state_v2.json");
 

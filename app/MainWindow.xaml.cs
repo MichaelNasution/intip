@@ -1,6 +1,6 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
+using System.Media;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -9,36 +9,67 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
-using NotchFlow.Models;
-using NotchFlow.Services;
-using NotchFlow.Views;
+using Intip.Models;
+using Intip.Services;
+using Intip.Views;
 using Forms = System.Windows.Forms;
 using WpfBrushes = System.Windows.Media.Brushes;
 using WpfColor = System.Windows.Media.Color;
 using WpfPoint = System.Windows.Point;
-using WpfRectangle = System.Windows.Shapes.Rectangle;
 
-namespace NotchFlow;
+namespace Intip;
 
 public partial class MainWindow : Window
 {
     private readonly string? _screenshotPath;
     private readonly bool _isScreenshotMode;
+    private readonly bool _openSettingsOnLaunch;
     private int _renderedFrames;
     private bool _screenshotSaved;
     private DispatcherTimer? _screenshotFallbackTimer;
 
     private AppState _state = new();
+    private SettingsWindow? _settingsWindow;
     private bool _isExpanded;
     private bool _isPinned;
     private bool _isHiddenByFullscreen;
     private bool _isInitializing = true;
+    private bool _dotsHovered;
+    private string _activePageId = "Music";
+    private bool _showLyricsInline = true;
+    private bool _lastCapsLockState;
 
     private readonly DispatcherTimer _clockTimer = new();
     private readonly DispatcherTimer _animTimer = new();
+    private readonly DispatcherTimer _springTimer = new();
     private readonly DispatcherTimer _mediaPollTimer = new();
     private readonly DispatcherTimer _collapseDelayTimer = new();
     private readonly DispatcherTimer _hudDismissTimer = new();
+
+    // Exact damped spring physics extracted from nusa.exe (0x14005dcc8 & 0x140096014..0x1400960c0)
+    private double _springW = 160.0, _springWVel;
+    private double _springH = 34.0, _springHVel;
+    private double _targetW = 160.0, _targetH = 34.0;
+    private DateTime _lastSpringTick = DateTime.UtcNow;
+
+    // Exact geometry constants from 0x14008c070 & 0x14009a07a
+    private const double MinimalPillWidth = 150.0;
+    private const double MinimalPillHeight = 30.0;
+    private const double ClosedPillWidth = 160.0;
+    private const double ActivePillWidth = 256.0;
+    private const double ClosedPillHeight = 34.0;
+    private const double ExpandedNotchWidth = 520.0;
+    private const double ExpandedNotchHeightStandard = 172.0;
+    private const double ExpandedNotchHeightLyrics = 202.0;
+    private const double CompactCornerRadius = 14.0;
+    private const double ExpandedCornerRadius = 30.0;
+    private const double OpenSpringK = 260.0;
+    private const double OpenSpringC = 32.2;
+    private const double CloseSpringK = 520.0;
+    private const double CloseSpringC = 45.6;
+    private const double FastAnimMultiplier = 1.35;
+    private const double SpringPosEps = 0.002;
+    private const double SpringVelEps = 0.05;
 
     private HwndSource? _hwndSource;
     private IntPtr _hwnd;
@@ -46,10 +77,10 @@ public partial class MainWindow : Window
 
     // Media & Synced Lyrics state
     private bool _isPlaying = true;
-    private string _currentTitle = "Midnight Lo-Fi Flow";
-    private string _currentArtist = "Ambient Studio · Ready";
-    private string _currentSource = "Demo Preview";
-    private List<LyricLine> _lyrics = new();
+    private string _currentTitle = "Midnight Lo-Fi";
+    private string _currentArtist = "Ambient Studio";
+    private string _currentSource = "Ready";
+    private List<LyricLine> _lyrics = [];
     private int _lyricIndex = 1;
     private int _lyricTickCounter;
     private bool _updatingVolumeSlider;
@@ -57,6 +88,7 @@ public partial class MainWindow : Window
     // Pomodoro & Water reminder state
     private string _pomoMode = "Work";
     private int _pomoRemainingSec;
+    private int _pomoTotalSec;
     private bool _pomoRunning;
     private DateTime _lastWaterReminder = DateTime.Now;
     private string _lastNotifiedPrayer = "";
@@ -66,11 +98,12 @@ public partial class MainWindow : Window
     private readonly Random _rng = new();
     private WpfPoint _shelfDragStart;
 
-    public MainWindow(string? screenshotPath = null)
+    public MainWindow(string? screenshotPath = null, bool openSettingsOnLaunch = false)
     {
         InitializeComponent();
         _screenshotPath = screenshotPath;
         _isScreenshotMode = !string.IsNullOrWhiteSpace(screenshotPath);
+        _openSettingsOnLaunch = openSettingsOnLaunch;
 
         if (_isScreenshotMode)
         {
@@ -80,8 +113,13 @@ public partial class MainWindow : Window
         }
 
         _state = StateStore.Load();
+        _state.Settings.EnsureValidPages();
+        _activePageId = _state.Settings.EnabledPages[0];
+        _showLyricsInline = _state.Settings.ShowLyrics;
         _lyrics = UtilityServices.GetDefaultDemoLyrics();
-        _pomoRemainingSec = _state.Settings.PomodoroWorkMin * 60;
+        _pomoTotalSec = _state.Settings.PomodoroWorkMin * 60;
+        _pomoRemainingSec = _pomoTotalSec;
+        _lastCapsLockState = Win32Helper.IsCapsLockOn();
 
         SourceInitialized += MainWindow_SourceInitialized;
         Loaded += MainWindow_Loaded;
@@ -102,30 +140,31 @@ public partial class MainWindow : Window
             _hwndSource = HwndSource.FromHwnd(_hwnd);
             _hwndSource?.AddHook(WndProc);
             Win32Helper.AddClipboardFormatListener(_hwnd);
+            Win32Helper.RegisterHotKey(_hwnd, Win32Helper.HOTKEY_ASK_TOOLS, Win32Helper.MOD_CONTROL | Win32Helper.MOD_ALT, Win32Helper.VK_SPACE);
+            Win32Helper.RegisterHotKey(_hwnd, Win32Helper.HOTKEY_SMART_OCR, Win32Helper.MOD_CONTROL | Win32Helper.MOD_ALT, Win32Helper.VK_T);
         }
     }
 
     private void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
-        InitControlsFromState();
+        InitVolumeAndBackgroundData();
         ApplyVisualStyle();
         RefreshAllViews();
+        SwitchToPage(_activePageId);
 
         if (_isScreenshotMode)
         {
-            // Render the expanded notch nicely over a clean dark desktop header strip so PNG is crisp & non-blank
+            // Clean subtle desktop top-edge backdrop so screenshot shows the sleek minimalist notch clearly
             RootBackdrop.Background = new LinearGradientBrush(
-                WpfColor.FromRgb(15, 23, 42),
-                WpfColor.FromRgb(9, 13, 24),
+                WpfColor.FromRgb(20, 26, 38),
+                WpfColor.FromRgb(12, 16, 25),
                 90);
             _isPinned = true;
             SetExpanded(true);
             PositionWindowForScreenshot();
             Win32Helper.SendToBottomWithoutFocus(_hwnd);
-            ShowHudPill("All Pro features unlocked · Free forever", "#34D399", keepForScreenshot: true);
 
             CompositionTarget.Rendering += OnScreenshotRenderingFrame;
-            // Fallback timer ensures ~120 frames still advance if Windows throttles rendering while occluded behind windows
             _screenshotFallbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
             _screenshotFallbackTimer.Tick += (_, _) => AdvanceScreenshotFrame();
             _screenshotFallbackTimer.Start();
@@ -135,16 +174,15 @@ public partial class MainWindow : Window
             SetupTrayIcon();
             SetExpanded(false);
             PositionNotchOnSelectedDisplay();
+            if (_openSettingsOnLaunch)
+                OpenSettingsWindow();
         }
 
         StartTimers();
         _isInitializing = false;
     }
 
-    private void OnScreenshotRenderingFrame(object? sender, EventArgs e)
-    {
-        AdvanceScreenshotFrame();
-    }
+    private void OnScreenshotRenderingFrame(object? sender, EventArgs e) => AdvanceScreenshotFrame();
 
     private void AdvanceScreenshotFrame()
     {
@@ -182,10 +220,7 @@ public partial class MainWindow : Window
             using var fs = File.Create(outPath);
             encoder.Save(fs);
         }
-        catch
-        {
-            // Exit cleanly even on IO failure
-        }
+        catch { }
         finally
         {
             System.Windows.Application.Current.Shutdown(0);
@@ -194,8 +229,8 @@ public partial class MainWindow : Window
 
     private void PositionWindowForScreenshot()
     {
-        Width = 740;
-        Height = 390;
+        Width = ExpandedNotchWidth + 28; // 520 DIP notch + outer shadow margin
+        Height = ExpandedNotchHeightLyrics + 28; // 202 DIP tall lyrics notch + margin
         var screen = Forms.Screen.PrimaryScreen?.WorkingArea ?? new System.Drawing.Rectangle(0, 0, 1280, 720);
         var dpi = VisualTreeHelper.GetDpi(this);
         Left = (screen.Left + (screen.Width - Width * dpi.DpiScaleX) / 2.0) / dpi.DpiScaleX;
@@ -207,12 +242,18 @@ public partial class MainWindow : Window
         if (!_isScreenshotMode)
         {
             StateStore.Save(_state);
-            if (_hwnd != IntPtr.Zero) Win32Helper.RemoveClipboardFormatListener(_hwnd);
+            if (_hwnd != IntPtr.Zero)
+            {
+                Win32Helper.RemoveClipboardFormatListener(_hwnd);
+                Win32Helper.UnregisterHotKey(_hwnd, Win32Helper.HOTKEY_ASK_TOOLS);
+                Win32Helper.UnregisterHotKey(_hwnd, Win32Helper.HOTKEY_SMART_OCR);
+            }
             if (_trayIcon != null)
             {
                 _trayIcon.Visible = false;
                 _trayIcon.Dispose();
             }
+            _settingsWindow?.Close();
         }
     }
 
@@ -221,26 +262,22 @@ public partial class MainWindow : Window
     {
         _trayIcon = new Forms.NotifyIcon
         {
-            Text = "NotchFlow — Free Dynamic Notch",
+            Text = "Intip - Desktop Notch",
             Icon = System.Drawing.SystemIcons.Application,
             Visible = true
         };
 
         var menu = new Forms.ContextMenuStrip();
-        menu.Items.Add("Expand / Collapse Notch", null, (_, _) => Dispatcher.Invoke(() =>
+        menu.Items.Add("Open / Close Notch", null, (_, _) => Dispatcher.Invoke(() =>
         {
             _isPinned = !_isExpanded;
             SetExpanded(!_isExpanded);
         }));
-        menu.Items.Add("Smart Screen OCR Snip", null, (_, _) => Dispatcher.Invoke(LaunchSnipOcr));
-        menu.Items.Add("Toggle Attached / Floating Pill", null, (_, _) => Dispatcher.Invoke(() =>
-        {
-            _state.Settings.NotchStyle = _state.Settings.NotchStyle == "Attached" ? "Floating" : "Attached";
-            ApplyVisualStyle();
-            StateStore.Save(_state);
-        }));
+        menu.Items.Add("Quick Tools (Ctrl+Alt+Space)", null, (_, _) => Dispatcher.Invoke(OpenQuickTools));
+        menu.Items.Add("Smart Screen OCR (Ctrl+Alt+T)", null, (_, _) => Dispatcher.Invoke(LaunchSnipOcr));
+        menu.Items.Add("Settings…", null, (_, _) => Dispatcher.Invoke(OpenSettingsWindow));
         menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("Quit NotchFlow", null, (_, _) => Dispatcher.Invoke(Close));
+        menu.Items.Add("Quit Intip", null, (_, _) => Dispatcher.Invoke(Close));
 
         _trayIcon.ContextMenuStrip = menu;
         _trayIcon.MouseClick += (_, args) =>
@@ -256,12 +293,70 @@ public partial class MainWindow : Window
         };
     }
 
-    // ==================== WIN32 CLIPBOARD HOOK ====================
+    // ==================== SETTINGS WINDOW ====================
+    private void OpenSettings_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        OpenSettingsWindow();
+    }
+
+    private void OpenSettingsWindow()
+    {
+        if (_isScreenshotMode) return;
+
+        if (_settingsWindow != null && _settingsWindow.IsVisible)
+        {
+            _settingsWindow.Activate();
+            return;
+        }
+
+        _settingsWindow = new SettingsWindow(
+            _state,
+            onSettingsChanged: () => Dispatcher.Invoke(OnSettingsUpdated),
+            onSyncCalendar: SyncCalendarFromSettingsAsync,
+            onTestHud: () => Dispatcher.Invoke(() => ShowHudPill("New alert · Quiet by design", "#34D399")),
+            onLaunchOcr: () => Dispatcher.Invoke(LaunchSnipOcr),
+            onQuitApp: () => Dispatcher.Invoke(Close));
+
+        _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+        _settingsWindow.Show();
+        _settingsWindow.Activate();
+    }
+
+    private void OnSettingsUpdated()
+    {
+        _state.Settings.EnsureValidPages();
+        _showLyricsInline = _state.Settings.ShowLyrics;
+        if (!_pomoRunning) ResetPomodoroToCurrentMode();
+        if (!_state.Settings.EnabledPages.Contains(_activePageId, StringComparer.OrdinalIgnoreCase))
+            _activePageId = _state.Settings.EnabledPages[0];
+
+        ApplyVisualStyle();
+        RefreshAllViews();
+        SwitchToPage(_activePageId);
+        StateStore.Save(_state);
+    }
+
+    // ==================== WIN32 CLIPBOARD & HOTKEYS ====================
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         if (msg == Win32Helper.WM_CLIPBOARDUPDATE)
         {
             CaptureClipboardEntry();
+        }
+        else if (msg == Win32Helper.WM_HOTKEY)
+        {
+            int id = wParam.ToInt32();
+            if (id == Win32Helper.HOTKEY_ASK_TOOLS)
+            {
+                handled = true;
+                Dispatcher.Invoke(OpenQuickTools);
+            }
+            else if (id == Win32Helper.HOTKEY_SMART_OCR)
+            {
+                handled = true;
+                Dispatcher.Invoke(LaunchSnipOcr);
+            }
         }
         return IntPtr.Zero;
     }
@@ -287,21 +382,17 @@ public partial class MainWindow : Window
                         _state.ClipboardHistory.Insert(0, new ClipboardEntry { Text = txt, CopiedAt = DateTime.Now });
                     }
 
-                    // Keep pinned items + up to MaxClipboardItems (50 free!)
                     var pinned = _state.ClipboardHistory.Where(c => c.IsPinned).ToList();
                     var unpinned = _state.ClipboardHistory.Where(c => !c.IsPinned).Take(_state.Settings.MaxClipboardItems).ToList();
                     _state.ClipboardHistory = pinned.Concat(unpinned).OrderByDescending(c => c.IsPinned).ThenByDescending(c => c.CopiedAt).ToList();
 
                     RenderClipboardList();
-                    ShowHudPill("Saved to Clipboard History", "#34D399");
+                    ShowHudPill("Copied to Shelf", "#34D399");
                     StateStore.Save(_state);
                 }
             }
         }
-        catch
-        {
-            // Clipboard may be locked transiently by another app
-        }
+        catch { }
     }
 
     // ==================== TIMERS & LIVE UPDATES ====================
@@ -311,15 +402,18 @@ public partial class MainWindow : Window
         _clockTimer.Tick += ClockTimer_Tick;
         _clockTimer.Start();
 
-        _animTimer.Interval = TimeSpan.FromMilliseconds(160);
+        _animTimer.Interval = TimeSpan.FromMilliseconds(170);
         _animTimer.Tick += (_, _) => AnimateFrame();
         _animTimer.Start();
+
+        _springTimer.Interval = TimeSpan.FromMilliseconds(16);
+        _springTimer.Tick += (_, _) => StepSpringPhysics();
 
         _mediaPollTimer.Interval = TimeSpan.FromSeconds(4);
         _mediaPollTimer.Tick += MediaPollTimer_Tick;
         _mediaPollTimer.Start();
 
-        _collapseDelayTimer.Interval = TimeSpan.FromMilliseconds(360);
+        _collapseDelayTimer.Interval = TimeSpan.FromMilliseconds(_state.Settings.AnimationSpeed == "Fast" ? 180 : 360);
         _collapseDelayTimer.Tick += (_, _) =>
         {
             _collapseDelayTimer.Stop();
@@ -327,12 +421,11 @@ public partial class MainWindow : Window
                 SetExpanded(false);
         };
 
-        _hudDismissTimer.Interval = TimeSpan.FromSeconds(3.2);
+        _hudDismissTimer.Interval = TimeSpan.FromSeconds(3.0);
         _hudDismissTimer.Tick += (_, _) =>
         {
             _hudDismissTimer.Stop();
             HudPillBorder.Visibility = Visibility.Collapsed;
-            CompactStatusText.Visibility = Visibility.Visible;
         };
     }
 
@@ -340,13 +433,18 @@ public partial class MainWindow : Window
     {
         var now = DateTime.Now;
         CompactClockText.Text = now.ToString("HH:mm");
-        TodayDateText.Text = $"{now:dddd, MMM d} · Quiet by design";
-        TodayGreetingText.Text = now.Hour switch
+        CompactClockText.Visibility = _state.Settings.ShowDateTime ? Visibility.Visible : Visibility.Collapsed;
+
+        // Caps Lock HUD indicator
+        if (!_isScreenshotMode && _state.Settings.HudCapsLockIndicator)
         {
-            < 12 => "Good morning",
-            < 17 => "Good afternoon",
-            _ => "Good evening"
-        };
+            bool caps = Win32Helper.IsCapsLockOn();
+            if (caps != _lastCapsLockState)
+            {
+                _lastCapsLockState = caps;
+                ShowHudPill(caps ? "Caps Lock On" : "Caps Lock Off", caps ? "#FBBF24" : "#94A3B8");
+            }
+        }
 
         // Pomodoro countdown
         if (_pomoRunning)
@@ -355,14 +453,16 @@ public partial class MainWindow : Window
             if (_pomoRemainingSec <= 0)
             {
                 _pomoRunning = false;
+                if (_state.Settings.ReminderSounds) TryPlayChime();
                 if (_pomoMode == "Work")
                 {
                     _state.CompletedPomodorosToday++;
-                    ShowHudPill("Focus session complete! Time for a break.", "#34D399");
+                    _state.FocusMinutesToday += _state.Settings.PomodoroWorkMin;
+                    ShowHudPill("Focus complete · Take a break", "#34D399");
                 }
                 else
                 {
-                    ShowHudPill("Break finished! Ready to focus.", "#38BDF8");
+                    ShowHudPill("Break over · Ready to focus", "#60A5FA");
                 }
                 ResetPomodoroToCurrentMode();
                 StateStore.Save(_state);
@@ -370,7 +470,7 @@ public partial class MainWindow : Window
             UpdatePomodoroDisplay();
         }
 
-        // Synced lyrics gentle progression while playing
+        // Synced lyrics progression
         if (_isPlaying && _lyrics.Count > 0)
         {
             _lyricTickCounter++;
@@ -387,11 +487,17 @@ public partial class MainWindow : Window
             (now - _lastWaterReminder).TotalMinutes >= Math.Max(15, _state.Settings.WaterReminderMinutes))
         {
             _lastWaterReminder = now;
-            ShowHudPill("Hydration check · Drink a glass of water", "#38BDF8");
+            if (_state.Settings.ReminderSounds) TryPlayChime();
+            ShowHudPill("Time to drink water", "#60A5FA");
         }
 
-        // Prayer time countdown & alert
+        // Prayer countdown & alerts
         UpdatePrayerDisplay(now);
+        UpdateTodayAndCalendarDates(now);
+        DrawCompactStatusRing();
+
+        if (_activePageId == "Widgets")
+            RenderWidgetsPage();
 
         // Auto-hide in fullscreen (Quiet by Design)
         if (!_isScreenshotMode && _state.Settings.AutoHideFullscreen && _hwnd != IntPtr.Zero)
@@ -416,66 +522,151 @@ public partial class MainWindow : Window
     {
         _animTick++;
 
-        // Animate equalizer bars
+        // Minimal 3-bar equalizer (shown quietly while playing)
         if (_isPlaying)
         {
-            EqBar1.Height = 5 + _rng.Next(10);
-            EqBar2.Height = 6 + _rng.Next(12);
-            EqBar3.Height = 4 + _rng.Next(10);
-            EqBar4.Height = 6 + _rng.Next(11);
+            EqPanel.Visibility = Visibility.Visible;
+            EqBar1.Height = 4 + _rng.Next(8);
+            EqBar2.Height = 6 + _rng.Next(9);
+            EqBar3.Height = 4 + _rng.Next(7);
         }
         else
         {
-            EqBar1.Height = 4;
-            EqBar2.Height = 4;
-            EqBar3.Height = 4;
-            EqBar4.Height = 4;
+            EqPanel.Visibility = _state.Settings.MinimalNotch && !_isExpanded ? Visibility.Collapsed : Visibility.Visible;
+            EqBar1.Height = 3;
+            EqBar2.Height = 3;
+            EqBar3.Height = 3;
         }
 
-        // Draw animated mascot
         DrawMascot(_animTick);
-
-        // Animate status ring subtle color shift
-        if (_state.Settings.StatusRingEnabled)
-        {
-            var ringColor = _pomoRunning
-                ? WpfColor.FromArgb(140, 52, 211, 153)
-                : _isPlaying
-                    ? WpfColor.FromArgb(120, 56, 189, 248)
-                    : WpfColor.FromArgb(70, 148, 163, 184);
-            NotchOuterGlow.Background = new SolidColorBrush(ringColor);
-        }
-        else
-        {
-            NotchOuterGlow.Background = WpfBrushes.Transparent;
-        }
     }
 
     private void MediaPollTimer_Tick(object? sender, EventArgs e)
     {
-        if (!_isScreenshotMode)
-        {
-            var (vol, muted) = SystemAudioHelper.GetMasterVolume();
-            _updatingVolumeSlider = true;
-            VolumeSlider.Value = vol;
-            VolumePercentText.Text = $"{vol}%";
-            MuteBtn.Content = muted || vol == 0 ? "🔇" : vol < 40 ? "🔉" : "🔊";
-            _updatingVolumeSlider = false;
+        if (_isScreenshotMode) return;
 
-            var session = Win32Helper.DetectActiveMediaSession();
-            if (session.Found && (session.Title != _currentTitle || session.Artist != _currentArtist))
-            {
-                _currentTitle = session.Title;
-                _currentArtist = session.Artist;
-                _currentSource = session.Source;
-                _isPlaying = true;
-                UpdateMediaDisplay();
-                _ = FetchLyricsForCurrentTrackAsync();
-            }
+        var (vol, muted) = SystemAudioHelper.GetMasterVolume();
+        _updatingVolumeSlider = true;
+        VolumeSlider.Value = vol;
+        VolumePercentText.Text = $"{vol}%";
+        UpdateMuteIcon(muted || vol == 0);
+        _updatingVolumeSlider = false;
+
+        var session = Win32Helper.DetectActiveMediaSession();
+        if (session.Found && (session.Title != _currentTitle || session.Artist != _currentArtist))
+        {
+            _currentTitle = session.Title;
+            _currentArtist = session.Artist;
+            _currentSource = session.Source;
+            _isPlaying = true;
+            UpdateMediaDisplay();
+            _ = FetchLyricsForCurrentTrackAsync();
         }
     }
 
-    // ==================== MASCOT VECTOR RENDERER ====================
+    // ==================== COMPACT STATUS RING & RING DRAWING ====================
+    private void DrawCompactStatusRing()
+    {
+        StatusRingCanvas.Children.Clear();
+        var mode = _state.Settings.StatusRingMode;
+        if (mode == "None")
+        {
+            StatusRingCanvas.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        StatusRingCanvas.Visibility = Visibility.Visible;
+        double progress;
+        WpfColor color;
+        string tip;
+
+        if (mode == "Tasks")
+        {
+            int total = _state.Todos.Count;
+            int done = _state.Todos.Count(t => t.IsDone);
+            progress = total == 0 ? 1.0 : done / (double)total;
+            color = WpfColor.FromRgb(52, 211, 153);
+            tip = $"Tasks done today: {done}/{total}";
+        }
+        else if (mode == "Battery")
+        {
+            var (pct, charging, _) = Win32Helper.GetBatteryStatus();
+            progress = pct / 100.0;
+            color = pct <= 20 ? WpfColor.FromRgb(251, 113, 133) : charging ? WpfColor.FromRgb(52, 211, 153) : WpfColor.FromRgb(96, 165, 250);
+            tip = $"Battery: {pct}%{(charging ? " (Charging)" : "")}";
+        }
+        else // Water
+        {
+            progress = Math.Clamp(_state.Settings.WaterConsumedMl / (double)_state.Settings.WaterGoalMl, 0, 1);
+            color = WpfColor.FromRgb(96, 165, 250);
+            tip = $"Today's water: {_state.Settings.WaterConsumedMl / 1000.0:0.00} / {_state.Settings.WaterGoalLiters:0.0} L";
+        }
+
+        StatusRingCanvas.ToolTip = tip;
+        DrawArcRing(StatusRingCanvas, 15, 2.0, progress, color, WpfColor.FromArgb(42, 255, 255, 255));
+    }
+
+    private static void DrawArcRing(Canvas canvas, double size, double stroke, double progress, WpfColor fg, WpfColor track)
+    {
+        canvas.Children.Clear();
+        double r = (size - stroke) / 2.0;
+        double cx = size / 2.0;
+        double cy = size / 2.0;
+
+        var bgCircle = new Ellipse
+        {
+            Width = size - stroke,
+            Height = size - stroke,
+            Stroke = new SolidColorBrush(track),
+            StrokeThickness = stroke
+        };
+        Canvas.SetLeft(bgCircle, stroke / 2.0);
+        Canvas.SetTop(bgCircle, stroke / 2.0);
+        canvas.Children.Add(bgCircle);
+
+        progress = Math.Clamp(progress, 0, 1);
+        if (progress <= 0.005) return;
+
+        if (progress >= 0.995)
+        {
+            var full = new Ellipse
+            {
+                Width = size - stroke,
+                Height = size - stroke,
+                Stroke = new SolidColorBrush(fg),
+                StrokeThickness = stroke
+            };
+            Canvas.SetLeft(full, stroke / 2.0);
+            Canvas.SetTop(full, stroke / 2.0);
+            canvas.Children.Add(full);
+            return;
+        }
+
+        double angleRad = (progress * 360.0 - 90.0) * Math.PI / 180.0;
+        var startPt = new WpfPoint(cx, cy - r);
+        var endPt = new WpfPoint(cx + r * Math.Cos(angleRad), cy + r * Math.Sin(angleRad));
+
+        var fig = new PathFigure { StartPoint = startPt, IsClosed = false };
+        fig.Segments.Add(new ArcSegment
+        {
+            Point = endPt,
+            Size = new System.Windows.Size(r, r),
+            IsLargeArc = progress > 0.5,
+            SweepDirection = SweepDirection.Clockwise
+        });
+
+        var path = new System.Windows.Shapes.Path
+        {
+            Data = new PathGeometry([fig]),
+            Stroke = new SolidColorBrush(fg),
+            StrokeThickness = stroke,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round
+        };
+        canvas.Children.Add(path);
+    }
+
+    // ==================== OPTIONAL MASCOT ====================
     private void DrawMascot(int tick)
     {
         MascotCanvas.Children.Clear();
@@ -488,81 +679,51 @@ public partial class MainWindow : Window
         MascotCanvas.Visibility = Visibility.Visible;
 
         bool blink = (tick % 24) == 0;
-        double bob = Math.Sin(tick * 0.45) * 1.1;
+        double bob = Math.Sin(tick * 0.45) * 1.0;
 
         if (type == "Cat")
         {
-            // Little ears
-            var leftEar = new Polygon
+            MascotCanvas.Children.Add(new Polygon
             {
-                Points = new PointCollection { new(3, 8 + bob), new(6, 2 + bob), new(9, 7 + bob) },
+                Points = new PointCollection { new(3, 7 + bob), new(5.5, 2 + bob), new(8.5, 6 + bob) },
                 Fill = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240))
-            };
-            var rightEar = new Polygon
+            });
+            MascotCanvas.Children.Add(new Polygon
             {
-                Points = new PointCollection { new(13, 7 + bob), new(16, 2 + bob), new(19, 8 + bob) },
+                Points = new PointCollection { new(11.5, 6 + bob), new(14.5, 2 + bob), new(17, 7 + bob) },
                 Fill = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240))
-            };
-            var head = new Ellipse
-            {
-                Width = 16, Height = 12,
-                Fill = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240))
-            };
+            });
+            var head = new Ellipse { Width = 14, Height = 10.5, Fill = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240)) };
             Canvas.SetLeft(head, 3);
-            Canvas.SetTop(head, 6 + bob);
-
-            MascotCanvas.Children.Add(leftEar);
-            MascotCanvas.Children.Add(rightEar);
+            Canvas.SetTop(head, 5.5 + bob);
             MascotCanvas.Children.Add(head);
 
-            var eyeBrush = new SolidColorBrush(WpfColor.FromRgb(15, 23, 42));
-            if (blink)
-            {
-                var lLine = new Line { X1 = 6.5, Y1 = 11.5 + bob, X2 = 9, Y2 = 11.5 + bob, Stroke = eyeBrush, StrokeThickness = 1.4 };
-                var rLine = new Line { X1 = 13, Y1 = 11.5 + bob, X2 = 15.5, Y2 = 11.5 + bob, Stroke = eyeBrush, StrokeThickness = 1.4 };
-                MascotCanvas.Children.Add(lLine);
-                MascotCanvas.Children.Add(rLine);
-            }
-            else
-            {
-                var lEye = new Ellipse { Width = 2.5, Height = 2.8, Fill = eyeBrush };
-                var rEye = new Ellipse { Width = 2.5, Height = 2.8, Fill = eyeBrush };
-                Canvas.SetLeft(lEye, 6.8); Canvas.SetTop(lEye, 10 + bob);
-                Canvas.SetLeft(rEye, 12.8); Canvas.SetTop(rEye, 10 + bob);
-                MascotCanvas.Children.Add(lEye);
-                MascotCanvas.Children.Add(rEye);
-            }
-        }
-        else if (type == "Ghost")
-        {
-            var body = new Border
-            {
-                Width = 15, Height = 15,
-                CornerRadius = new CornerRadius(8, 8, 3, 3),
-                Background = new SolidColorBrush(WpfColor.FromRgb(125, 211, 252))
-            };
-            Canvas.SetLeft(body, 3.5);
-            Canvas.SetTop(body, 2.5 + bob);
-            MascotCanvas.Children.Add(body);
-
-            var eyeBrush = new SolidColorBrush(WpfColor.FromRgb(7, 16, 25));
-            var lEye = new Ellipse { Width = 2.6, Height = blink ? 1 : 3, Fill = eyeBrush };
-            var rEye = new Ellipse { Width = 2.6, Height = blink ? 1 : 3, Fill = eyeBrush };
-            Canvas.SetLeft(lEye, 7); Canvas.SetTop(lEye, 7.5 + bob);
-            Canvas.SetLeft(rEye, 12.2); Canvas.SetTop(rEye, 7.5 + bob);
+            var eyeBrush = new SolidColorBrush(WpfColor.FromRgb(10, 12, 16));
+            var lEye = new Ellipse { Width = 2.2, Height = blink ? 0.9 : 2.4, Fill = eyeBrush };
+            var rEye = new Ellipse { Width = 2.2, Height = blink ? 0.9 : 2.4, Fill = eyeBrush };
+            Canvas.SetLeft(lEye, 6.2); Canvas.SetTop(lEye, 9 + bob);
+            Canvas.SetLeft(rEye, 11.4); Canvas.SetTop(rEye, 9 + bob);
             MascotCanvas.Children.Add(lEye);
             MascotCanvas.Children.Add(rEye);
         }
-        else // Orb
+        else if (type == "Ghost")
         {
-            double r = 12 + Math.Sin(tick * 0.5) * 1.8;
-            var orb = new Ellipse
-            {
-                Width = r, Height = r,
-                Fill = new RadialGradientBrush(WpfColor.FromRgb(125, 211, 252), WpfColor.FromRgb(56, 189, 248))
-            };
-            Canvas.SetLeft(orb, (22 - r) / 2);
-            Canvas.SetTop(orb, (20 - r) / 2);
+            var body = new Border { Width = 13, Height = 13, CornerRadius = new CornerRadius(7, 7, 2.5, 2.5), Background = new SolidColorBrush(WpfColor.FromRgb(147, 197, 253)) };
+            Canvas.SetLeft(body, 3.5); Canvas.SetTop(body, 2.5 + bob);
+            MascotCanvas.Children.Add(body);
+            var eyeBrush = new SolidColorBrush(WpfColor.FromRgb(10, 12, 16));
+            var lEye = new Ellipse { Width = 2.2, Height = blink ? 0.9 : 2.4, Fill = eyeBrush };
+            var rEye = new Ellipse { Width = 2.2, Height = blink ? 0.9 : 2.4, Fill = eyeBrush };
+            Canvas.SetLeft(lEye, 6.6); Canvas.SetTop(lEye, 6.8 + bob);
+            Canvas.SetLeft(rEye, 11.2); Canvas.SetTop(rEye, 6.8 + bob);
+            MascotCanvas.Children.Add(lEye);
+            MascotCanvas.Children.Add(rEye);
+        }
+        else
+        {
+            double r = 10 + Math.Sin(tick * 0.5) * 1.4;
+            var orb = new Ellipse { Width = r, Height = r, Fill = new RadialGradientBrush(WpfColor.FromRgb(191, 219, 254), WpfColor.FromRgb(59, 130, 246)) };
+            Canvas.SetLeft(orb, (20 - r) / 2); Canvas.SetTop(orb, (18 - r) / 2);
             MascotCanvas.Children.Add(orb);
         }
     }
@@ -572,38 +733,103 @@ public partial class MainWindow : Window
     {
         _isExpanded = expand;
         ExpandedPanel.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
-        PinBtn.Content = _isPinned ? "📍" : "📌";
-        PinBtn.ToolTip = _isPinned ? "Unpin (auto-collapse on hover out)" : "Pin notch open";
+        ExpandedCornerActions.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+        CompactPageLabel.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+        PinBtn.Content = _isPinned ? "•" : "◦";
+        PinBtn.Foreground = _isPinned
+            ? new SolidColorBrush(WpfColor.FromRgb(52, 211, 153))
+            : new SolidColorBrush(WpfColor.FromRgb(142, 152, 168));
+        PinBtn.ToolTip = _isPinned ? "Unpin (auto-collapse)" : "Keep notch open";
 
         if (!_isScreenshotMode)
-        {
             PositionNotchOnSelectedDisplay();
-        }
     }
 
-    private void PositionNotchOnSelectedDisplay()
+    private void PositionNotchOnSelectedDisplay(bool immediate = false)
     {
         var screens = Forms.Screen.AllScreens;
         int idx = Math.Clamp(_state.Settings.SelectedDisplayIndex, 0, Math.Max(0, screens.Length - 1));
         var area = screens.Length > 0 ? screens[idx].Bounds : new System.Drawing.Rectangle(0, 0, 1920, 1080);
 
-        double sizeScale = _state.Settings.NotchSize switch
-        {
-            "Small" => 0.90,
-            "Large" => 1.12,
-            _ => 1.0
-        };
+        double scale = _state.Settings.ScaleMultiplier;
+        bool minimal = _state.Settings.MinimalNotch && !_isPlaying;
 
-        double compactW = _state.Settings.NotchStyle == "Minimal" ? 260 : 370;
-        double compactH = _state.Settings.NotchStyle == "Minimal" ? 32 : 40;
-
+        double compactW = minimal ? MinimalPillWidth : (_isPlaying ? ActivePillWidth : ClosedPillWidth);
+        double compactH = minimal ? MinimalPillHeight : ClosedPillHeight;
         CompactBar.Height = compactH;
 
-        double targetW = _isExpanded ? Math.Round(690 * sizeScale) : Math.Round(compactW * sizeScale);
-        double targetH = _isExpanded ? 356 : (compactH + 22);
+        bool tallLyrics = _isExpanded && _activePageId == "Music" && _showLyricsInline && _state.Settings.ShowLyrics;
+        double expandedH = tallLyrics ? ExpandedNotchHeightLyrics : ExpandedNotchHeightStandard;
 
-        Width = targetW;
-        Height = targetH;
+        _targetW = (_isExpanded ? Math.Round(ExpandedNotchWidth * scale) : Math.Round(compactW * scale)) + 24;
+        _targetH = (_isExpanded ? Math.Max(ExpandedNotchHeightLyrics, expandedH) : compactH) + 18;
+
+        double radius = _isExpanded ? ExpandedCornerRadius : CompactCornerRadius;
+        bool isFloating = _state.Settings.NotchStyle == "Floating";
+        NotchShell.CornerRadius = isFloating
+            ? new CornerRadius(radius)
+            : new CornerRadius(0, 0, radius, radius);
+
+        if (immediate || _isInitializing)
+        {
+            _springW = _targetW;
+            _springH = _targetH;
+            _springWVel = 0;
+            _springHVel = 0;
+            ApplyWindowRect(area, _springW, _springH);
+        }
+        else
+        {
+            _lastSpringTick = DateTime.UtcNow;
+            if (!_springTimer.IsEnabled)
+                _springTimer.Start();
+        }
+    }
+
+    private void StepSpringPhysics()
+    {
+        var now = DateTime.UtcNow;
+        double dt = Math.Clamp((now - _lastSpringTick).TotalSeconds, 0.004, 0.033);
+        _lastSpringTick = now;
+
+        if (_state.Settings.AnimationSpeed == "Fast")
+            dt *= FastAnimMultiplier; // 1.35x from 0x14005dcd2
+
+        bool settledW = StepSingleSpring(ref _springW, ref _springWVel, _targetW, dt);
+        bool settledH = StepSingleSpring(ref _springH, ref _springHVel, _targetH, dt);
+
+        var screens = Forms.Screen.AllScreens;
+        int idx = Math.Clamp(_state.Settings.SelectedDisplayIndex, 0, Math.Max(0, screens.Length - 1));
+        var area = screens.Length > 0 ? screens[idx].Bounds : new System.Drawing.Rectangle(0, 0, 1920, 1080);
+        ApplyWindowRect(area, _springW, _springH);
+
+        if (settledW && settledH)
+            _springTimer.Stop();
+    }
+
+    private static bool StepSingleSpring(ref double pos, ref double vel, double target, double dt)
+    {
+        bool closing = target < pos;
+        double k = closing ? CloseSpringK : OpenSpringK; // 520.0 vs 260.0 (0x140096031 / 0x14009603c)
+        double c = closing ? CloseSpringC : OpenSpringC; // 45.6 vs 32.2 (0x140096014 / 0x14009601e)
+
+        double accel = -k * (pos - target) - c * vel;
+        vel += accel * dt;
+        pos += vel * dt;
+
+        if (Math.Abs(pos - target) < SpringPosEps && Math.Abs(vel) < SpringVelEps)
+        {
+            pos = target;
+            vel = 0;
+            return true;
+        }
+        return false;
+    }
+
+    private void ApplyWindowRect(System.Drawing.Rectangle area, double w, double h)
+    {
+        Width = Math.Max(120, Math.Round(w));
+        Height = Math.Max(36, Math.Round(h));
 
         var dpi = VisualTreeHelper.GetDpi(this);
         double screenLeftDip = area.Left / dpi.DpiScaleX;
@@ -611,119 +837,180 @@ public partial class MainWindow : Window
         double screenWidthDip = area.Width / dpi.DpiScaleX;
 
         Left = screenLeftDip + (screenWidthDip - Width) / 2.0;
-        Top = _state.Settings.NotchStyle == "Attached" ? screenTopDip : screenTopDip + 8;
+        Top = _state.Settings.NotchStyle == "Floating" ? screenTopDip + 8 : screenTopDip;
     }
 
     private void ApplyVisualStyle()
     {
         var s = _state.Settings;
-        bool isFloating = s.NotchStyle is "Floating" or "Minimal";
+        bool isFloating = s.NotchStyle == "Floating";
+        double radius = _isExpanded ? ExpandedCornerRadius : CompactCornerRadius;
 
-        NotchOuterGlow.CornerRadius = isFloating ? new CornerRadius(24) : new CornerRadius(0, 0, 26, 26);
-        NotchOuterGlow.Padding = isFloating ? new Thickness(1.5) : new Thickness(1.5, 0, 1.5, 1.5);
-        NotchSurface.CornerRadius = isFloating ? new CornerRadius(23) : new CornerRadius(0, 0, 25, 25);
-        NotchSurface.BorderThickness = isFloating ? new Thickness(1) : new Thickness(1, 0, 1, 1);
-        NotchOuterGlow.Margin = isFloating ? new Thickness(14, 6, 14, 16) : new Thickness(14, 0, 14, 16);
+        NotchShell.CornerRadius = isFloating ? new CornerRadius(radius) : new CornerRadius(0, 0, radius, radius);
+        NotchShell.BorderThickness = isFloating ? new Thickness(1) : new Thickness(1, 0, 1, 1);
+        NotchShell.Margin = isFloating ? new Thickness(12, 6, 12, 14) : new Thickness(12, 0, 12, 14);
+        GlassSheen.Visibility = s.FrostedGlass ? Visibility.Visible : Visibility.Collapsed;
 
-        NotchSurface.Background = s.ThemeStyle switch
+        NotchShell.Background = s.ThemeStyle switch
         {
-            "Obsidian" => new SolidColorBrush(WpfColor.FromArgb(250, 7, 9, 14)),
-            "Midnight" => new SolidColorBrush(WpfColor.FromArgb(238, 12, 18, 36)),
-            "WarmSlate" => new SolidColorBrush(WpfColor.FromArgb(240, 24, 24, 30)),
-            _ => new SolidColorBrush(WpfColor.FromArgb(222, 11, 16, 26)) // FrostedGlass
+            "FrostedGlass" => new SolidColorBrush(WpfColor.FromArgb(224, 15, 20, 30)),
+            "Midnight" => new SolidColorBrush(WpfColor.FromArgb(242, 10, 15, 30)),
+            "WarmSlate" => new SolidColorBrush(WpfColor.FromArgb(242, 22, 22, 27)),
+            _ => new SolidColorBrush(WpfColor.FromArgb(246, 9, 11, 16)) // Obsidian (default)
         };
 
-        NotchSurface.BorderBrush = s.ThemeStyle == "FrostedGlass"
-            ? new SolidColorBrush(WpfColor.FromArgb(56, 255, 255, 255))
-            : new SolidColorBrush(WpfColor.FromArgb(30, 255, 255, 255));
+        NotchShell.BorderBrush = s.FrostedGlass
+            ? new SolidColorBrush(WpfColor.FromArgb(40, 255, 255, 255))
+            : new SolidColorBrush(WpfColor.FromArgb(24, 255, 255, 255));
+
+        _collapseDelayTimer.Interval = TimeSpan.FromMilliseconds(s.AnimationSpeed == "Fast" ? 180 : 360);
+
+        UpdateLyricsLayout();
+        DrawCompactStatusRing();
 
         if (!_isScreenshotMode)
-            PositionNotchOnSelectedDisplay();
+            PositionNotchOnSelectedDisplay(immediate: false);
     }
 
-    private void ShowHudPill(string message, string hexAccent = "#38BDF8", bool keepForScreenshot = false)
+    private void ShowHudPill(string message, string hexAccent = "#34D399")
     {
-        if (!_state.Settings.ShowHudPills && !keepForScreenshot) return;
+        if (!_state.Settings.ShowHudPills || _isScreenshotMode) return;
 
         var color = (WpfColor)System.Windows.Media.ColorConverter.ConvertFromString(hexAccent);
         HudPillDot.Fill = new SolidColorBrush(color);
-        HudPillBorder.Background = new SolidColorBrush(WpfColor.FromArgb(46, color.R, color.G, color.B));
-        HudPillBorder.BorderBrush = new SolidColorBrush(WpfColor.FromArgb(120, color.R, color.G, color.B));
-        HudPillText.Text = message;
+        HudPillText.Text = _state.Settings.ShowMessagePreview ? message : "Notification";
         HudPillBorder.Visibility = Visibility.Visible;
-        CompactStatusText.Visibility = Visibility.Collapsed;
 
         _hudDismissTimer.Stop();
-        if (!keepForScreenshot)
-            _hudDismissTimer.Start();
+        _hudDismissTimer.Start();
     }
 
-    // ==================== INITIALIZATION & FULL REFRESH ====================
-    private void InitControlsFromState()
+    private static void TryPlayChime()
     {
-        // Populate Combos
-        PrayerCityCombo.ItemsSource = UtilityServices.PrayerCities.Select(c => c.Name).ToList();
-        PrayerCityCombo.SelectedItem = _state.Settings.PrayerCity;
-        if (PrayerCityCombo.SelectedIndex < 0) PrayerCityCombo.SelectedIndex = 0;
-
-        CurrencyFromCombo.ItemsSource = UtilityServices.SupportedCurrencies;
-        CurrencyToCombo.ItemsSource = UtilityServices.SupportedCurrencies;
-        CurrencyFromCombo.SelectedItem = "USD";
-        CurrencyToCombo.SelectedItem = "IDR";
-
-        TransFromCombo.ItemsSource = UtilityServices.Languages.Select(l => l.Name).ToList();
-        TransToCombo.ItemsSource = UtilityServices.Languages.Select(l => l.Name).ToList();
-        TransFromCombo.SelectedIndex = 0; // English
-        TransToCombo.SelectedIndex = 1;   // Indonesian
-
-        var screens = Forms.Screen.AllScreens;
-        DisplayPickerCombo.ItemsSource = screens.Select((sc, idx) =>
-            $"Display {idx + 1}{(sc.Primary ? " (Primary)" : "")} · {sc.Bounds.Width}×{sc.Bounds.Height}").ToList();
-        DisplayPickerCombo.SelectedIndex = Math.Clamp(_state.Settings.SelectedDisplayIndex, 0, Math.Max(0, screens.Length - 1));
-
-        // Settings checkboxes & inputs
-        StatusRingCheck.IsChecked = _state.Settings.StatusRingEnabled;
-        AutoHideFsCheck.IsChecked = _state.Settings.AutoHideFullscreen;
-        HudPillsCheck.IsChecked = _state.Settings.ShowHudPills;
-        WaterReminderCheck.IsChecked = _state.Settings.WaterReminderEnabled;
-        WorkMinBox.Text = _state.Settings.PomodoroWorkMin.ToString();
-        ShortMinBox.Text = _state.Settings.PomodoroShortMin.ToString();
-        LongMinBox.Text = _state.Settings.PomodoroLongMin.ToString();
-        IcsUrlBox.Text = _state.Settings.CalendarIcsUrl;
-        QuickNoteBox.Text = _state.QuickNote;
-
-        // Initial real volume read
-        var (vol, muted) = SystemAudioHelper.GetMasterVolume();
-        _updatingVolumeSlider = true;
-        VolumeSlider.Value = vol;
-        VolumePercentText.Text = $"{vol}%";
-        MuteBtn.Content = muted ? "🔇" : "🔊";
-        _updatingVolumeSlider = false;
-
-        // Initial math & currency evaluation
-        MathResultText.Text = UtilityServices.EvaluateMathOrUnit(MathInputBox.Text);
-        UpdateCurrencyConversion();
-        _ = RefreshCurrencyRatesBackgroundAsync();
+        try { SystemSounds.Asterisk.Play(); } catch { }
     }
 
-    private void RefreshAllViews()
+    // ==================== PAGE NAVIGATION & BOTTOM DOTS ====================
+    private void SwitchToPage(string pageId)
     {
-        UpdateMediaDisplay();
-        UpdateLyricsDisplay();
-        UpdatePomodoroDisplay();
-        UpdateWaterDisplay();
-        UpdatePrayerDisplay(DateTime.Now);
-        RenderShelfList();
-        RenderClipboardList();
-        RenderTodoLists();
-        RenderCalendarList();
+        _activePageId = pageId;
+        CompactPageLabel.Text = PageCatalog.Get(pageId).Title;
+
+        PageMusic.Visibility = pageId == "Music" ? Visibility.Visible : Visibility.Collapsed;
+        PagePomodoro.Visibility = pageId == "Pomodoro" ? Visibility.Visible : Visibility.Collapsed;
+        PageWater.Visibility = pageId == "Water" ? Visibility.Visible : Visibility.Collapsed;
+        PageTodo.Visibility = pageId == "Todo" ? Visibility.Visible : Visibility.Collapsed;
+        PageShelf.Visibility = pageId == "Shelf" ? Visibility.Visible : Visibility.Collapsed;
+        PageToday.Visibility = pageId == "Today" ? Visibility.Visible : Visibility.Collapsed;
+        PageWidgets.Visibility = pageId == "Widgets" ? Visibility.Visible : Visibility.Collapsed;
+        PageCalendar.Visibility = pageId == "Calendar" ? Visibility.Visible : Visibility.Collapsed;
+        PagePrayer.Visibility = pageId == "Prayer" ? Visibility.Visible : Visibility.Collapsed;
+        PageTools.Visibility = pageId == "Tools" ? Visibility.Visible : Visibility.Collapsed;
+
+        if (pageId == "Widgets") RenderWidgetsPage();
+        if (pageId == "Today") UpdateTodaySummary();
+        RenderPageDots();
     }
 
-    // ==================== HOVER / PIN / DRAG EVENTS ====================
+    private void RenderPageDots()
+    {
+        PageDotsPanel.Children.Clear();
+        var pages = _state.Settings.EnabledPages;
+        bool showIcons = _dotsHovered && _state.Settings.ShowPageIconsOnHover;
+
+        foreach (var id in pages)
+        {
+            var meta = PageCatalog.Get(id);
+            bool isActive = id.Equals(_activePageId, StringComparison.OrdinalIgnoreCase);
+
+            var btn = new System.Windows.Controls.Button
+            {
+                Cursor = System.Windows.Input.Cursors.Hand,
+                Background = WpfBrushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(4, 2, 4, 2),
+                ToolTip = meta.Title,
+                Tag = id
+            };
+
+            if (showIcons)
+            {
+                var chip = new Border
+                {
+                    Background = isActive ? new SolidColorBrush(WpfColor.FromArgb(40, 255, 255, 255)) : WpfBrushes.Transparent,
+                    CornerRadius = new CornerRadius(7),
+                    Padding = new Thickness(6, 1.5, 6, 1.5),
+                    Child = new TextBlock
+                    {
+                        Text = $"{meta.Icon} {meta.Title}",
+                        FontSize = 10,
+                        FontWeight = isActive ? FontWeights.SemiBold : FontWeights.Normal,
+                        Foreground = isActive ? WpfBrushes.White : new SolidColorBrush(WpfColor.FromRgb(138, 148, 164))
+                    }
+                };
+                btn.Content = chip;
+            }
+            else
+            {
+                var dot = new Border
+                {
+                    Width = isActive ? 16 : 5,
+                    Height = 5,
+                    Margin = new Thickness(3, 0, 3, 0),
+                    CornerRadius = new CornerRadius(2.5),
+                    Background = isActive
+                        ? new SolidColorBrush(WpfColor.FromRgb(241, 245, 249))
+                        : new SolidColorBrush(WpfColor.FromArgb(68, 255, 255, 255))
+                };
+                btn.Content = dot;
+            }
+
+            btn.Template = CreateCleanButtonTemplate();
+            btn.Click += (_, _) => SwitchToPage(id);
+            PageDotsPanel.Children.Add(btn);
+        }
+    }
+
+    private static ControlTemplate CreateCleanButtonTemplate()
+    {
+        var tpl = new ControlTemplate(typeof(System.Windows.Controls.Button));
+        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, System.Windows.HorizontalAlignment.Center);
+        presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        tpl.VisualTree = presenter;
+        return tpl;
+    }
+
+    private void PageDots_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        _dotsHovered = true;
+        RenderPageDots();
+    }
+
+    private void PageDots_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        _dotsHovered = false;
+        RenderPageDots();
+    }
+
+    private void Window_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (!_isExpanded || _state.Settings.EnabledPages.Count <= 1) return;
+        // Only page-switch when not scrolling inside a text box
+        if (Keyboard.FocusedElement is System.Windows.Controls.TextBox) return;
+
+        var pages = _state.Settings.EnabledPages;
+        int idx = pages.FindIndex(p => p.Equals(_activePageId, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0) idx = 0;
+        idx = e.Delta < 0 ? (idx + 1) % pages.Count : (idx - 1 + pages.Count) % pages.Count;
+        SwitchToPage(pages[idx]);
+    }
+
+    // ==================== HOVER / CLICK / PIN ====================
     private void Window_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
     {
         _collapseDelayTimer.Stop();
-        if (!_isExpanded && !_isScreenshotMode)
+        if (!_isExpanded && !_isScreenshotMode && _state.Settings.OpenTrigger == "Hover")
             SetExpanded(true);
     }
 
@@ -737,8 +1024,16 @@ public partial class MainWindow : Window
     {
         if (e.ClickCount == 1)
         {
-            _isPinned = !_isExpanded || !_isPinned;
-            SetExpanded(!_isExpanded);
+            if (!_isExpanded)
+            {
+                _isPinned = _state.Settings.OpenTrigger == "Click";
+                SetExpanded(true);
+            }
+            else
+            {
+                _isPinned = false;
+                SetExpanded(false);
+            }
         }
     }
 
@@ -747,89 +1042,105 @@ public partial class MainWindow : Window
         e.Handled = true;
         _isPinned = !_isPinned;
         if (_isPinned && !_isExpanded) SetExpanded(true);
-        PinBtn.Content = _isPinned ? "📍" : "📌";
+        PinBtn.Content = _isPinned ? "•" : "◦";
+        PinBtn.Foreground = _isPinned
+            ? new SolidColorBrush(WpfColor.FromRgb(52, 211, 153))
+            : new SolidColorBrush(WpfColor.FromRgb(142, 152, 168));
     }
 
-    // ==================== NAVIGATION TABS ====================
-    private void Tab_Click(object sender, RoutedEventArgs e)
+    private void QuickToolsCorner_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string tag) return;
-        SwitchMainTab(tag);
+        e.Handled = true;
+        OpenQuickTools();
     }
 
-    private void QuickOpenTranslate_Click(object sender, RoutedEventArgs e)
+    private void OpenQuickTools()
     {
-        SwitchMainTab("Tools");
-        ToolSubTab_Click(ToolTranslateBtn, new RoutedEventArgs());
+        _isPinned = true;
+        SetExpanded(true);
+        SwitchToPage("Tools");
+        SmartCommandBox.Focus();
+        SmartCommandBox.SelectAll();
     }
 
-    private void SwitchMainTab(string tag)
+    // ==================== INITIALIZATION & FULL REFRESH ====================
+    private void InitVolumeAndBackgroundData()
     {
-        var active = (Style)FindResource("NavTabBtnActive");
-        var normal = (Style)FindResource("NavTabBtn");
+        var (vol, muted) = _isScreenshotMode ? (68, false) : SystemAudioHelper.GetMasterVolume();
+        _updatingVolumeSlider = true;
+        VolumeSlider.Value = vol;
+        VolumePercentText.Text = $"{vol}%";
+        UpdateMuteIcon(muted || vol == 0);
+        _updatingVolumeSlider = false;
 
-        TabTodayBtn.Style = tag == "Today" ? active : normal;
-        TabMediaBtn.Style = tag == "Media" ? active : normal;
-        TabShelfBtn.Style = tag == "Shelf" ? active : normal;
-        TabFocusBtn.Style = tag == "Focus" ? active : normal;
-        TabToolsBtn.Style = tag == "Tools" ? active : normal;
-        TabStyleBtn.Style = tag == "Style" ? active : normal;
-
-        PanelToday.Visibility = tag == "Today" ? Visibility.Visible : Visibility.Collapsed;
-        PanelMedia.Visibility = tag == "Media" ? Visibility.Visible : Visibility.Collapsed;
-        PanelShelf.Visibility = tag == "Shelf" ? Visibility.Visible : Visibility.Collapsed;
-        PanelFocus.Visibility = tag == "Focus" ? Visibility.Visible : Visibility.Collapsed;
-        PanelTools.Visibility = tag == "Tools" ? Visibility.Visible : Visibility.Collapsed;
-        PanelStyle.Visibility = tag == "Style" ? Visibility.Visible : Visibility.Collapsed;
+        SmartResultBox.Text = UtilityServices.EvaluateSmartInput(SmartCommandBox.Text);
+        if (!_isScreenshotMode)
+        {
+            _ = UtilityServices.RefreshCurrencyRatesAsync();
+            _ = UtilityServices.FetchWeatherAsync(_state.Settings.PrayerLat, _state.Settings.PrayerLon);
+        }
     }
 
-    private void FocusSubTab_Click(object sender, RoutedEventArgs e)
+    private void RefreshAllViews()
     {
-        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string tag) return;
-        var active = (Style)FindResource("NavTabBtnActive");
-        var normal = (Style)FindResource("NavTabBtn");
-
-        SubTodoBtn.Style = tag == "Todo" ? active : normal;
-        SubCalBtn.Style = tag == "Calendar" ? active : normal;
-        SubPrayerBtn.Style = tag == "Prayer" ? active : normal;
-
-        SubPanelTodo.Visibility = tag == "Todo" ? Visibility.Visible : Visibility.Collapsed;
-        SubPanelCalendar.Visibility = tag == "Calendar" ? Visibility.Visible : Visibility.Collapsed;
-        SubPanelPrayer.Visibility = tag == "Prayer" ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private void ToolSubTab_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string tag) return;
-        var active = (Style)FindResource("NavTabBtnActive");
-        var normal = (Style)FindResource("NavTabBtn");
-
-        ToolMathBtn.Style = tag == "Math" ? active : normal;
-        ToolCurrencyBtn.Style = tag == "Currency" ? active : normal;
-        ToolTranslateBtn.Style = tag == "Translate" ? active : normal;
-        ToolOcrBtn.Style = tag == "Ocr" ? active : normal;
-        ToolNoteBtn.Style = tag == "Note" ? active : normal;
-
-        ToolPanelMath.Visibility = tag == "Math" ? Visibility.Visible : Visibility.Collapsed;
-        ToolPanelCurrency.Visibility = tag == "Currency" ? Visibility.Visible : Visibility.Collapsed;
-        ToolPanelTranslate.Visibility = tag == "Translate" ? Visibility.Visible : Visibility.Collapsed;
-        ToolPanelOcr.Visibility = tag == "Ocr" ? Visibility.Visible : Visibility.Collapsed;
-        ToolPanelNote.Visibility = tag == "Note" ? Visibility.Visible : Visibility.Collapsed;
+        UpdateMediaDisplay();
+        UpdateLyricsDisplay();
+        UpdateLyricsLayout();
+        UpdatePomodoroDisplay();
+        UpdateWaterDisplay();
+        UpdatePrayerDisplay(DateTime.Now);
+        UpdateTodayAndCalendarDates(DateTime.Now);
+        RenderShelfList();
+        RenderClipboardList();
+        RenderTodoLists();
+        RenderCalendarList();
+        RenderWidgetsPage();
+        DrawCompactStatusRing();
+        RenderPageDots();
     }
 
     // ==================== MEDIA & SYNCED LYRICS ====================
     private void UpdateMediaDisplay()
     {
-        CompactStatusText.Text = $"{_currentTitle} · {_currentArtist}";
-        TodayTrackTitle.Text = _currentTitle;
-        TodayTrackArtist.Text = _currentArtist;
         MediaTrackTitle.Text = _currentTitle;
         MediaTrackArtist.Text = _currentArtist;
-        MediaSourceBadge.Text = _currentSource.ToUpperInvariant();
+        MediaSourceLabel.Text = _currentSource;
+        MediaPlayIcon.Data = Geometry.Parse(_isPlaying
+            ? "M2,1 L4.5,1 L4.5,11 L2,11 Z M7.5,1 L10,1 L10,11 L7.5,11 Z"
+            : "M2.5,1 L10.5,6 L2.5,11 Z");
+    }
 
-        string icon = _isPlaying ? "❚❚" : "▶";
-        TodayPlayBtn.Content = icon;
-        MediaPlayBtn.Content = icon;
+    private void UpdateMuteIcon(bool muted)
+    {
+        MuteIconPath.Data = Geometry.Parse(muted
+            ? "M1,4.5 L3.6,4.5 L7,1.8 L7,10.2 L3.6,7.5 L1,7.5 Z M9,4 L11.5,8 M11.5,4 L9,8"
+            : "M1,4.5 L3.6,4.5 L7,1.8 L7,10.2 L3.6,7.5 L1,7.5 Z M9,3.5 C10.3,4.8 10.3,7.2 9,8.5");
+    }
+
+    private void UpdateLyricsLayout()
+    {
+        bool show = _showLyricsInline && _state.Settings.ShowLyrics;
+        LyricsPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        MusicLyricsCol.Width = show ? new GridLength(1.05, GridUnitType.Star) : new GridLength(0);
+        LyricsToggleBtn.Style = (Style)FindResource(show ? "SegBtnActive" : "SegBtn");
+    }
+
+    private void ToggleLyricsInline_Click(object sender, RoutedEventArgs e)
+    {
+        _showLyricsInline = !_showLyricsInline;
+        if (_showLyricsInline && !_state.Settings.ShowLyrics)
+        {
+            _state.Settings.ShowLyrics = true;
+            StateStore.Save(_state);
+        }
+        UpdateLyricsLayout();
+    }
+
+    private void LyricsPane_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (_lyrics.Count == 0) return;
+        _lyricIndex = (_lyricIndex + 1) % _lyrics.Count;
+        UpdateLyricsDisplay();
     }
 
     private void UpdateLyricsDisplay()
@@ -838,8 +1149,7 @@ public partial class MainWindow : Window
         int cur = Math.Clamp(_lyricIndex, 0, _lyrics.Count - 1);
         LyricPrevText.Text = cur > 0 ? _lyrics[cur - 1].Text : "";
         LyricActiveText.Text = _lyrics[cur].Text;
-        LyricNext1Text.Text = cur + 1 < _lyrics.Count ? _lyrics[cur + 1].Text : "";
-        LyricNext2Text.Text = cur + 2 < _lyrics.Count ? _lyrics[cur + 2].Text : "";
+        LyricNextText.Text = cur + 1 < _lyrics.Count ? _lyrics[cur + 1].Text : "";
     }
 
     private void MediaPlayPause_Click(object sender, RoutedEventArgs e)
@@ -847,21 +1157,20 @@ public partial class MainWindow : Window
         _isPlaying = !_isPlaying;
         Win32Helper.SendMediaPlayPause();
         UpdateMediaDisplay();
-        ShowHudPill(_isPlaying ? "Playing media" : "Paused media", "#38BDF8");
     }
 
     private void MediaNext_Click(object sender, RoutedEventArgs e)
     {
         Win32Helper.SendMediaNext();
         _lyricIndex = 0;
-        ShowHudPill("Next track", "#38BDF8");
+        UpdateLyricsDisplay();
     }
 
     private void MediaPrev_Click(object sender, RoutedEventArgs e)
     {
         Win32Helper.SendMediaPrev();
         _lyricIndex = 0;
-        ShowHudPill("Previous track", "#38BDF8");
+        UpdateLyricsDisplay();
     }
 
     private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -870,30 +1179,15 @@ public partial class MainWindow : Window
         int v = (int)Math.Round(e.NewValue);
         VolumePercentText.Text = $"{v}%";
         SystemAudioHelper.SetMasterVolume(v);
-        MuteBtn.Content = v == 0 ? "🔇" : v < 40 ? "🔉" : "🔊";
-        ShowHudPill($"Volume {v}%", "#38BDF8");
+        UpdateMuteIcon(v == 0);
     }
 
     private void VolumeMute_Click(object sender, RoutedEventArgs e)
     {
         SystemAudioHelper.ToggleMute();
         var (vol, muted) = SystemAudioHelper.GetMasterVolume();
-        MuteBtn.Content = muted ? "🔇" : "🔊";
-        ShowHudPill(muted ? "Audio muted" : $"Volume {vol}%", "#38BDF8");
-    }
-
-    private async void RefreshLyrics_Click(object sender, RoutedEventArgs e)
-    {
-        var session = Win32Helper.DetectActiveMediaSession();
-        if (session.Found)
-        {
-            _currentTitle = session.Title;
-            _currentArtist = session.Artist;
-            _currentSource = session.Source;
-            UpdateMediaDisplay();
-        }
-        await FetchLyricsForCurrentTrackAsync();
-        ShowHudPill("Synced lyrics refreshed", "#34D399");
+        UpdateMuteIcon(muted || vol == 0);
+        ShowHudPill(muted ? "Muted" : $"Volume {vol}%", "#60A5FA");
     }
 
     private async Task FetchLyricsForCurrentTrackAsync()
@@ -907,28 +1201,203 @@ public partial class MainWindow : Window
         }
     }
 
-    private void LyricPrev_Click(object sender, RoutedEventArgs e)
+    // ==================== POMODORO ====================
+    private void UpdatePomodoroDisplay()
     {
-        if (_lyrics.Count == 0) return;
-        _lyricIndex = (_lyricIndex - 1 + _lyrics.Count) % _lyrics.Count;
-        UpdateLyricsDisplay();
+        var ts = TimeSpan.FromSeconds(Math.Max(0, _pomoRemainingSec));
+        var formatted = $"{(int)ts.TotalMinutes:00}:{ts.Seconds:00}";
+        PomoBigTimerText.Text = formatted;
+        CompactTimerText.Text = formatted;
+        CompactTimerPill.Visibility = _pomoRunning ? Visibility.Visible : Visibility.Collapsed;
+        PomoStartBtn.Content = _pomoRunning ? "Pause" : _pomoMode == "Work" ? "Start Focus" : "Start Break";
+        PomoSessionsText.Text = $"{_state.CompletedPomodorosToday} done";
+        PomoSubtitleText.Text = $"{_state.Settings.PomodoroWorkMin}m / {_state.Settings.PomodoroShortMin}m / {_state.Settings.PomodoroLongMin}m · Edit in Settings";
+
+        double progress = _pomoTotalSec > 0 ? 1.0 - (_pomoRemainingSec / (double)_pomoTotalSec) : 0;
+        var ringColor = _pomoMode == "Work" ? WpfColor.FromRgb(52, 211, 153) : WpfColor.FromRgb(96, 165, 250);
+        DrawArcRing(PomoRingCanvas, 106, 5.5, _pomoRunning ? Math.Max(0.03, progress) : 1.0, ringColor, WpfColor.FromArgb(26, 255, 255, 255));
     }
 
-    private void LyricNext_Click(object sender, RoutedEventArgs e)
+    private void ResetPomodoroToCurrentMode()
     {
-        if (_lyrics.Count == 0) return;
-        _lyricIndex = (_lyricIndex + 1) % _lyrics.Count;
-        UpdateLyricsDisplay();
+        int mins = _pomoMode switch
+        {
+            "Short" => _state.Settings.PomodoroShortMin,
+            "Long" => _state.Settings.PomodoroLongMin,
+            _ => _state.Settings.PomodoroWorkMin
+        };
+        _pomoTotalSec = Math.Max(1, mins) * 60;
+        _pomoRemainingSec = _pomoTotalSec;
+        UpdatePomodoroDisplay();
     }
 
-    // ==================== FILE SHELF (DRAG IN & DRAG OUT) ====================
+    private void PomoMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string mode) return;
+        _pomoMode = mode;
+        _pomoRunning = false;
+
+        var active = (Style)FindResource("SegBtnActive");
+        var normal = (Style)FindResource("SegBtn");
+        PomoModeWorkBtn.Style = mode == "Work" ? active : normal;
+        PomoModeShortBtn.Style = mode == "Short" ? active : normal;
+        PomoModeLongBtn.Style = mode == "Long" ? active : normal;
+
+        ResetPomodoroToCurrentMode();
+    }
+
+    private void PomodoroToggle_Click(object sender, RoutedEventArgs e)
+    {
+        _pomoRunning = !_pomoRunning;
+        UpdatePomodoroDisplay();
+        ShowHudPill(_pomoRunning ? $"{_pomoMode} started" : "Timer paused", "#34D399");
+    }
+
+    private void PomodoroReset_Click(object sender, RoutedEventArgs e)
+    {
+        _pomoRunning = false;
+        ResetPomodoroToCurrentMode();
+    }
+
+    // ==================== WATER ====================
+    private void UpdateWaterDisplay()
+    {
+        int ml = _state.Settings.WaterConsumedMl;
+        int goalMl = _state.Settings.WaterGoalMl;
+        int cup = Math.Max(50, _state.Settings.WaterBottleMl);
+        double ratio = Math.Clamp(ml / (double)goalMl, 0, 1);
+        int pct = (int)Math.Round(ratio * 100);
+        int remainingDrinks = (int)Math.Ceiling(Math.Max(0, goalMl - ml) / (double)cup);
+
+        WaterPercentText.Text = $"{pct}%";
+        WaterSummaryText.Text = $"{ml / 1000.0:0.00} / {_state.Settings.WaterGoalLiters:0.0} L";
+        WaterSubText.Text = remainingDrinks == 0
+            ? "Daily hydration goal reached!"
+            : $"{remainingDrinks} drink{(remainingDrinks == 1 ? "" : "s")} left to reach your goal";
+        WaterDrinkBtn.Content = $"+ {cup} ml";
+
+        DrawArcRing(WaterRingCanvas, 104, 5.5, ratio, WpfColor.FromRgb(96, 165, 250), WpfColor.FromArgb(26, 255, 255, 255));
+        DrawCompactStatusRing();
+        UpdateTodaySummary();
+    }
+
+    private void WaterAdd_Click(object sender, RoutedEventArgs e)
+    {
+        _state.Settings.WaterConsumedMl += Math.Max(50, _state.Settings.WaterBottleMl);
+        UpdateWaterDisplay();
+        StateStore.Save(_state);
+        ShowHudPill($"Water: {_state.Settings.WaterConsumedMl / 1000.0:0.00} / {_state.Settings.WaterGoalLiters:0.0} L", "#60A5FA");
+    }
+
+    private void WaterSub_Click(object sender, RoutedEventArgs e)
+    {
+        _state.Settings.WaterConsumedMl = Math.Max(0, _state.Settings.WaterConsumedMl - Math.Max(50, _state.Settings.WaterBottleMl));
+        UpdateWaterDisplay();
+        StateStore.Save(_state);
+    }
+
+    // ==================== TO-DO ====================
+    private void NewTodoBox_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter) AddTodoFromBox();
+    }
+
+    private void AddTodo_Click(object sender, RoutedEventArgs e) => AddTodoFromBox();
+
+    private void AddTodoFromBox()
+    {
+        var txt = NewTodoBox.Text.Trim();
+        if (string.IsNullOrEmpty(txt)) return;
+        _state.Todos.Insert(0, new TodoItem { Title = txt, DueLabel = "Today" });
+        NewTodoBox.Text = "";
+        RenderTodoLists();
+        DrawCompactStatusRing();
+        StateStore.Save(_state);
+    }
+
+    private void RenderTodoLists()
+    {
+        TodoListPanel.Children.Clear();
+        if (_state.Todos.Count == 0)
+        {
+            TodoListPanel.Children.Add(new TextBlock
+            {
+                Text = "No tasks left today. Enjoy the calm.",
+                Foreground = new SolidColorBrush(WpfColor.FromRgb(110, 122, 140)),
+                FontSize = 11.5,
+                Margin = new Thickness(4, 16, 0, 0)
+            });
+        }
+        else
+        {
+            foreach (var item in _state.Todos)
+            {
+                var row = new Border
+                {
+                    Background = new SolidColorBrush(WpfColor.FromArgb(14, 255, 255, 255)),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(9, 5, 6, 5),
+                    Margin = new Thickness(0, 0, 0, 5)
+                };
+
+                var grid = new Grid();
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var cb = new System.Windows.Controls.CheckBox
+                {
+                    IsChecked = item.IsDone,
+                    Content = item.Title,
+                    Foreground = item.IsDone ? new SolidColorBrush(WpfColor.FromRgb(100, 112, 128)) : WpfBrushes.White,
+                    FontSize = 11.5,
+                    VerticalContentAlignment = VerticalAlignment.Center
+                };
+                cb.Checked += (_, _) => { item.IsDone = true; RenderTodoLists(); DrawCompactStatusRing(); StateStore.Save(_state); };
+                cb.Unchecked += (_, _) => { item.IsDone = false; RenderTodoLists(); DrawCompactStatusRing(); StateStore.Save(_state); };
+                Grid.SetColumn(cb, 0);
+
+                var del = new System.Windows.Controls.Button
+                {
+                    Content = "✕",
+                    Style = (Style)FindResource("GhostIconBtn"),
+                    Width = 20, Height = 20, FontSize = 9.5
+                };
+                del.Click += (_, _) => { _state.Todos.Remove(item); RenderTodoLists(); DrawCompactStatusRing(); StateStore.Save(_state); };
+                Grid.SetColumn(del, 1);
+
+                grid.Children.Add(cb);
+                grid.Children.Add(del);
+                row.Child = grid;
+                TodoListPanel.Children.Add(row);
+            }
+        }
+        UpdateTodaySummary();
+    }
+
+    // ==================== SHELF (FILES / CLIPBOARD SWITCHER) ====================
+    private void ShelfSubTab_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button b || b.Tag is not string tag) return;
+        bool files = tag == "Files";
+        var active = (Style)FindResource("SegBtnActive");
+        var normal = (Style)FindResource("SegBtn");
+
+        ShelfTabFilesBtn.Style = files ? active : normal;
+        ShelfTabClipBtn.Style = files ? normal : active;
+        ShelfFilesActions.Visibility = files ? Visibility.Visible : Visibility.Collapsed;
+        ShelfClipActions.Visibility = files ? Visibility.Collapsed : Visibility.Visible;
+        ShelfFilesPanel.Visibility = files ? Visibility.Visible : Visibility.Collapsed;
+        ShelfClipPanel.Visibility = files ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private void Window_DragEnter(object sender, System.Windows.DragEventArgs e)
     {
         if (e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop))
         {
             e.Effects = System.Windows.DragDropEffects.Copy;
             if (!_isExpanded) SetExpanded(true);
-            SwitchMainTab("Shelf");
+            SwitchToPage("Shelf");
+            ShelfSubTab_Click(ShelfTabFilesBtn, new RoutedEventArgs());
         }
     }
 
@@ -937,10 +1406,7 @@ public partial class MainWindow : Window
         if (e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop))
         {
             var files = (string[]?)e.Data.GetData(System.Windows.DataFormats.FileDrop);
-            if (files != null && files.Length > 0)
-            {
-                AddFilesToShelf(files);
-            }
+            if (files != null && files.Length > 0) AddFilesToShelf(files);
         }
     }
 
@@ -952,9 +1418,7 @@ public partial class MainWindow : Window
             if (string.IsNullOrWhiteSpace(path)) continue;
             if (_state.Shelf.Any(s => s.FullPath.Equals(path, StringComparison.OrdinalIgnoreCase))) continue;
 
-            long size = 0;
-            if (File.Exists(path)) size = new FileInfo(path).Length;
-
+            long size = File.Exists(path) ? new FileInfo(path).Length : 0;
             _state.Shelf.Insert(0, new ShelfItem
             {
                 FullPath = path,
@@ -969,15 +1433,14 @@ public partial class MainWindow : Window
         {
             RenderShelfList();
             StateStore.Save(_state);
-            ShowHudPill($"Pinned {added} file(s) to Shelf", "#38BDF8");
+            ShowHudPill($"Added {added} file(s) to Shelf", "#60A5FA");
         }
     }
 
     private void ShelfAddFile_Click(object sender, RoutedEventArgs e)
     {
-        var dlg = new Microsoft.Win32.OpenFileDialog { Multiselect = true, Title = "Add files to NotchFlow Shelf" };
-        if (dlg.ShowDialog() == true)
-            AddFilesToShelf(dlg.FileNames);
+        var dlg = new Microsoft.Win32.OpenFileDialog { Multiselect = true, Title = "Add files to Shelf" };
+        if (dlg.ShowDialog() == true) AddFilesToShelf(dlg.FileNames);
     }
 
     private void ShelfClear_Click(object sender, RoutedEventArgs e)
@@ -996,18 +1459,15 @@ public partial class MainWindow : Window
         {
             var card = new Border
             {
-                Background = new SolidColorBrush(WpfColor.FromArgb(26, 255, 255, 255)),
-                BorderBrush = new SolidColorBrush(WpfColor.FromArgb(35, 255, 255, 255)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(8, 6, 8, 6),
-                Margin = new Thickness(0, 0, 0, 6),
+                Background = new SolidColorBrush(WpfColor.FromArgb(18, 255, 255, 255)),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(9, 5, 7, 5),
+                Margin = new Thickness(0, 0, 0, 5),
                 Cursor = System.Windows.Input.Cursors.Hand,
-                Tag = item,
-                ToolTip = "Drag out to drop into any app · Double-click to open"
+                ToolTip = "Drag out into any app · Double-click to open"
             };
 
-            card.PreviewMouseLeftButtonDown += (s, ev) =>
+            card.PreviewMouseLeftButtonDown += (_, ev) =>
             {
                 _shelfDragStart = ev.GetPosition(null);
                 if (ev.ClickCount == 2 && File.Exists(item.FullPath))
@@ -1016,7 +1476,7 @@ public partial class MainWindow : Window
                 }
             };
 
-            card.MouseMove += (s, ev) =>
+            card.MouseMove += (_, ev) =>
             {
                 if (ev.LeftButton == MouseButtonState.Pressed)
                 {
@@ -1039,43 +1499,37 @@ public partial class MainWindow : Window
 
             var badge = new Border
             {
-                Background = new SolidColorBrush(WpfColor.FromArgb(48, 56, 189, 248)),
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(6, 2, 6, 2),
+                Background = new SolidColorBrush(WpfColor.FromArgb(30, 255, 255, 255)),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(5, 1.5, 5, 1.5),
                 Margin = new Thickness(0, 0, 8, 0),
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock { Text = item.ExtensionBadge, Foreground = new SolidColorBrush(WpfColor.FromRgb(125, 211, 252)), FontSize = 9.5, FontWeight = FontWeights.Bold }
+                Child = new TextBlock { Text = item.ExtensionBadge, Foreground = WpfBrushes.White, FontSize = 9, FontWeight = FontWeights.Bold }
             };
             Grid.SetColumn(badge, 0);
 
-            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock { Text = item.FileName, Foreground = WpfBrushes.White, FontSize = 11.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-            info.Children.Add(new TextBlock { Text = $"{item.SizeLabel} · Drag out anywhere", Foreground = new SolidColorBrush(WpfColor.FromRgb(148, 163, 184)), FontSize = 10 });
+            var info = new TextBlock
+            {
+                Text = $"{item.FileName}  ·  {item.SizeLabel}",
+                Foreground = new SolidColorBrush(WpfColor.FromRgb(226, 232, 240)),
+                FontSize = 11.5,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
             Grid.SetColumn(info, 1);
 
-            var removeBtn = new System.Windows.Controls.Button
-            {
-                Content = "✕",
-                Style = (Style)FindResource("CircleIconBtn"),
-                Width = 22, Height = 22, FontSize = 10
-            };
-            removeBtn.Click += (_, _) =>
-            {
-                _state.Shelf.Remove(item);
-                RenderShelfList();
-                StateStore.Save(_state);
-            };
-            Grid.SetColumn(removeBtn, 2);
+            var rem = new System.Windows.Controls.Button { Content = "✕", Style = (Style)FindResource("GhostIconBtn"), Width = 20, Height = 20, FontSize = 9.5 };
+            rem.Click += (_, _) => { _state.Shelf.Remove(item); RenderShelfList(); StateStore.Save(_state); };
+            Grid.SetColumn(rem, 2);
 
             row.Children.Add(badge);
             row.Children.Add(info);
-            row.Children.Add(removeBtn);
+            row.Children.Add(rem);
             card.Child = row;
             ShelfItemsPanel.Children.Add(card);
         }
     }
 
-    // ==================== CLIPBOARD HISTORY ====================
     private void ClipSearchBox_TextChanged(object sender, TextChangedEventArgs e) => RenderClipboardList();
 
     private void ClipClear_Click(object sender, RoutedEventArgs e)
@@ -1093,279 +1547,192 @@ public partial class MainWindow : Window
             ? _state.ClipboardHistory
             : _state.ClipboardHistory.Where(c => c.Text.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
 
-        ClipHeaderText.Text = $"CLIPBOARD HISTORY ({_state.ClipboardHistory.Count}/{_state.Settings.MaxClipboardItems})";
+        if (items.Count == 0)
+        {
+            ClipboardItemsPanel.Children.Add(new TextBlock
+            {
+                Text = "Copy some text — it will wait here, ready to paste again.",
+                Foreground = new SolidColorBrush(WpfColor.FromRgb(110, 122, 140)),
+                FontSize = 11.5,
+                Margin = new Thickness(4, 16, 0, 0)
+            });
+            return;
+        }
 
         foreach (var entry in items)
         {
             var card = new Border
             {
-                Background = entry.IsPinned
-                    ? new SolidColorBrush(WpfColor.FromArgb(32, 52, 211, 153))
-                    : new SolidColorBrush(WpfColor.FromArgb(22, 255, 255, 255)),
-                BorderBrush = new SolidColorBrush(WpfColor.FromArgb(30, 255, 255, 255)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(8, 5, 6, 5),
-                Margin = new Thickness(0, 0, 0, 5)
+                Background = new SolidColorBrush(entry.IsPinned ? WpfColor.FromArgb(24, 52, 211, 153) : WpfColor.FromArgb(14, 255, 255, 255)),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(9, 5, 6, 5),
+                Margin = new Thickness(0, 0, 0, 4)
             };
 
             var row = new Grid();
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Cursor = System.Windows.Input.Cursors.Hand };
-            textStack.Children.Add(new TextBlock { Text = entry.Preview, Foreground = WpfBrushes.White, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis });
-            textStack.Children.Add(new TextBlock { Text = entry.IsPinned ? $"Pinned · {entry.TimeLabel}" : entry.TimeLabel, Foreground = new SolidColorBrush(WpfColor.FromRgb(148, 163, 184)), FontSize = 9.5 });
-            textStack.MouseLeftButtonDown += (_, _) =>
+            var textBtn = new TextBlock
+            {
+                Text = entry.Preview,
+                Foreground = WpfBrushes.White,
+                FontSize = 11.5,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = System.Windows.Input.Cursors.Hand
+            };
+            textBtn.MouseLeftButtonDown += (_, _) =>
             {
                 try { System.Windows.Clipboard.SetText(entry.Text); } catch { }
-                ShowHudPill("Copied from history", "#34D399");
+                ShowHudPill("Copied", "#34D399");
             };
-            Grid.SetColumn(textStack, 0);
+            Grid.SetColumn(textBtn, 0);
 
-            var actions = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var pinBtn = new System.Windows.Controls.Button
-            {
-                Content = entry.IsPinned ? "★" : "☆",
-                Style = (Style)FindResource("CircleIconBtn"),
-                Width = 22, Height = 22, FontSize = 11, Margin = new Thickness(4, 0, 3, 0)
-            };
-            pinBtn.Click += (_, _) =>
-            {
-                entry.IsPinned = !entry.IsPinned;
-                RenderClipboardList();
-                StateStore.Save(_state);
-            };
-
-            var delBtn = new System.Windows.Controls.Button
-            {
-                Content = "✕",
-                Style = (Style)FindResource("CircleIconBtn"),
-                Width = 22, Height = 22, FontSize = 10
-            };
-            delBtn.Click += (_, _) =>
-            {
-                _state.ClipboardHistory.Remove(entry);
-                RenderClipboardList();
-                StateStore.Save(_state);
-            };
-
-            actions.Children.Add(pinBtn);
-            actions.Children.Add(delBtn);
+            var actions = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
+            var pin = new System.Windows.Controls.Button { Content = entry.IsPinned ? "★" : "☆", Style = (Style)FindResource("GhostIconBtn"), Width = 20, Height = 20, FontSize = 10.5 };
+            pin.Click += (_, _) => { entry.IsPinned = !entry.IsPinned; RenderClipboardList(); StateStore.Save(_state); };
+            var del = new System.Windows.Controls.Button { Content = "✕", Style = (Style)FindResource("GhostIconBtn"), Width = 20, Height = 20, FontSize = 9.5 };
+            del.Click += (_, _) => { _state.ClipboardHistory.Remove(entry); RenderClipboardList(); StateStore.Save(_state); };
+            actions.Children.Add(pin);
+            actions.Children.Add(del);
             Grid.SetColumn(actions, 1);
 
-            row.Children.Add(textStack);
+            row.Children.Add(textBtn);
             row.Children.Add(actions);
             card.Child = row;
             ClipboardItemsPanel.Children.Add(card);
         }
     }
 
-    // ==================== POMODORO & WATER ====================
-    private void UpdatePomodoroDisplay()
+    // ==================== TODAY, WIDGETS, CALENDAR, PRAYER ====================
+    private void UpdateTodayAndCalendarDates(DateTime now)
     {
-        var ts = TimeSpan.FromSeconds(Math.Max(0, _pomoRemainingSec));
-        var formatted = $"{(int)ts.TotalMinutes:00}:{ts.Seconds:00}";
-        PomoBigTimerText.Text = formatted;
-        TodayPomoTime.Text = formatted;
-        CompactTimerText.Text = formatted;
-        PomoStartBtn.Content = _pomoRunning ? "Pause" : "Start";
-        TodayPomoBtn.Content = _pomoRunning ? "Pause" : "Start Focus";
-        PomoSessionsText.Text = $"· {_state.CompletedPomodorosToday} done";
-    }
-
-    private void ResetPomodoroToCurrentMode()
-    {
-        int mins = _pomoMode switch
+        TodayGreetingText.Text = now.Hour switch
         {
-            "Short" => _state.Settings.PomodoroShortMin,
-            "Long" => _state.Settings.PomodoroLongMin,
-            _ => _state.Settings.PomodoroWorkMin
+            < 12 => "Good morning",
+            < 17 => "Good afternoon",
+            _ => "Good evening"
         };
-        _pomoRemainingSec = Math.Max(1, mins) * 60;
-        UpdatePomodoroDisplay();
+        TodayDateText.Text = now.ToString("dddd, MMM d");
+        CalMonthLabel.Text = now.ToString("MMMM").ToUpperInvariant();
+        CalDayNumLabel.Text = now.Day.ToString();
+        CalWeekdayLabel.Text = now.ToString("dddd");
     }
 
-    private void PomoMode_Click(object sender, RoutedEventArgs e)
+    private void UpdateTodaySummary()
     {
-        if (sender is not System.Windows.Controls.Button btn || btn.Tag is not string mode) return;
-        _pomoMode = mode;
-        _pomoRunning = false;
-
-        var active = (Style)FindResource("NavTabBtnActive");
-        var normal = (Style)FindResource("NavTabBtn");
-        PomoModeWorkBtn.Style = mode == "Work" ? active : normal;
-        PomoModeShortBtn.Style = mode == "Short" ? active : normal;
-        PomoModeLongBtn.Style = mode == "Long" ? active : normal;
-
-        ResetPomodoroToCurrentMode();
+        int remaining = _state.Todos.Count(t => !t.IsDone);
+        TodayTasksSummary.Text = remaining == 0 ? "All tasks completed" : $"{remaining} task{(remaining == 1 ? "" : "s")} remaining";
+        TodayFocusSummary.Text = $"{_state.FocusMinutesToday} min focused today";
+        TodayWaterSummary.Text = $"{_state.Settings.WaterConsumedMl / 1000.0:0.00} / {_state.Settings.WaterGoalLiters:0.0} L water";
     }
 
-    private void PomodoroToggle_Click(object sender, RoutedEventArgs e)
+    private void RenderWidgetsPage()
     {
-        _pomoRunning = !_pomoRunning;
-        UpdatePomodoroDisplay();
-        ShowHudPill(_pomoRunning ? $"Pomodoro {_pomoMode} started" : "Pomodoro paused", "#34D399");
+        RenderSingleWidget(WidgetLeftHost, _state.Settings.LeftWidget);
+        RenderSingleWidget(WidgetRightHost, _state.Settings.RightWidget);
     }
 
-    private void PomodoroReset_Click(object sender, RoutedEventArgs e)
+    private void RenderSingleWidget(StackPanel host, string widgetName)
     {
-        _pomoRunning = false;
-        ResetPomodoroToCurrentMode();
-    }
+        host.Children.Clear();
+        var now = DateTime.Now;
 
-    private void PomoApplyCustom_Click(object sender, RoutedEventArgs e)
-    {
-        if (int.TryParse(WorkMinBox.Text, out var w)) _state.Settings.PomodoroWorkMin = Math.Clamp(w, 1, 180);
-        if (int.TryParse(ShortMinBox.Text, out var s)) _state.Settings.PomodoroShortMin = Math.Clamp(s, 1, 60);
-        if (int.TryParse(LongMinBox.Text, out var l)) _state.Settings.PomodoroLongMin = Math.Clamp(l, 1, 90);
-        _pomoRunning = false;
-        ResetPomodoroToCurrentMode();
-        StateStore.Save(_state);
-        ShowHudPill("Custom Pomodoro durations saved", "#34D399");
-    }
-
-    private void UpdateWaterDisplay()
-    {
-        int count = _state.Settings.WaterCountToday;
-        int goal = Math.Max(1, _state.Settings.WaterGoal);
-        TodayWaterText.Text = $"{count} / {goal}";
-        WaterDetailText.Text = $"Water Intake: {count} / {goal} glasses";
-        double ratio = Math.Clamp(count / (double)goal, 0, 1);
-        WaterBarFill.Width = Math.Round(240 * ratio);
-    }
-
-    private void WaterAdd_Click(object sender, RoutedEventArgs e)
-    {
-        _state.Settings.WaterCountToday++;
-        UpdateWaterDisplay();
-        StateStore.Save(_state);
-        ShowHudPill($"Hydration: {_state.Settings.WaterCountToday}/{_state.Settings.WaterGoal} glasses", "#38BDF8");
-    }
-
-    private void WaterSub_Click(object sender, RoutedEventArgs e)
-    {
-        _state.Settings.WaterCountToday = Math.Max(0, _state.Settings.WaterCountToday - 1);
-        UpdateWaterDisplay();
-        StateStore.Save(_state);
-    }
-
-    private void WaterReminder_Changed(object sender, RoutedEventArgs e)
-    {
-        if (_isInitializing) return;
-        _state.Settings.WaterReminderEnabled = WaterReminderCheck.IsChecked == true;
-        StateStore.Save(_state);
-    }
-
-    // ==================== TO-DO, CALENDAR & PRAYER TIMES ====================
-    private void NewTodoBox_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
-    {
-        if (e.Key == Key.Enter) AddTodoFromBox();
-    }
-
-    private void AddTodo_Click(object sender, RoutedEventArgs e) => AddTodoFromBox();
-
-    private void AddTodoFromBox()
-    {
-        var txt = NewTodoBox.Text.Trim();
-        if (string.IsNullOrEmpty(txt)) return;
-        _state.Todos.Insert(0, new TodoItem { Title = txt, DueLabel = "Today" });
-        NewTodoBox.Text = "";
-        RenderTodoLists();
-        StateStore.Save(_state);
-    }
-
-    private void RenderTodoLists()
-    {
-        TodoListPanel.Children.Clear();
-        TodayTasksList.Children.Clear();
-
-        foreach (var item in _state.Todos)
+        host.Children.Add(new TextBlock
         {
-            // Full list item
-            var row = new Border
-            {
-                Background = new SolidColorBrush(WpfColor.FromArgb(20, 255, 255, 255)),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(8, 5, 6, 5),
-                Margin = new Thickness(0, 0, 0, 5)
-            };
+            Text = widgetName.ToUpperInvariant(),
+            Foreground = new SolidColorBrush(WpfColor.FromRgb(110, 122, 140)),
+            FontSize = 9.5,
+            FontWeight = FontWeights.Bold,
+            Margin = new Thickness(0, 0, 0, 6)
+        });
 
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var cb = new System.Windows.Controls.CheckBox
-            {
-                IsChecked = item.IsDone,
-                Content = item.Title,
-                Foreground = item.IsDone ? new SolidColorBrush(WpfColor.FromRgb(100, 116, 139)) : WpfBrushes.White,
-                FontSize = 11.5,
-                VerticalContentAlignment = VerticalAlignment.Center
-            };
-            cb.Checked += (_, _) => { item.IsDone = true; RenderTodoLists(); StateStore.Save(_state); };
-            cb.Unchecked += (_, _) => { item.IsDone = false; RenderTodoLists(); StateStore.Save(_state); };
-            Grid.SetColumn(cb, 0);
-
-            var del = new System.Windows.Controls.Button
-            {
-                Content = "✕",
-                Style = (Style)FindResource("CircleIconBtn"),
-                Width = 20, Height = 20, FontSize = 9.5
-            };
-            del.Click += (_, _) => { _state.Todos.Remove(item); RenderTodoLists(); StateStore.Save(_state); };
-            Grid.SetColumn(del, 1);
-
-            grid.Children.Add(cb);
-            grid.Children.Add(del);
-            row.Child = grid;
-            TodoListPanel.Children.Add(row);
-        }
-
-        // Compact preview on Today tab
-        foreach (var item in _state.Todos.Take(4))
+        switch (widgetName)
         {
-            var cb = new System.Windows.Controls.CheckBox
-            {
-                IsChecked = item.IsDone,
-                Content = item.Title,
-                Foreground = item.IsDone ? new SolidColorBrush(WpfColor.FromRgb(100, 116, 139)) : new SolidColorBrush(WpfColor.FromRgb(226, 232, 240)),
-                FontSize = 11.5,
-                Margin = new Thickness(0, 0, 0, 6)
-            };
-            cb.Checked += (_, _) => { item.IsDone = true; RenderTodoLists(); StateStore.Save(_state); };
-            cb.Unchecked += (_, _) => { item.IsDone = false; RenderTodoLists(); StateStore.Save(_state); };
-            TodayTasksList.Children.Add(cb);
+            case "Weather":
+                var w = UtilityServices.CachedWeather;
+                host.Children.Add(new TextBlock { Text = $"{w.Icon}  {w.TempC:0}°C", Foreground = WpfBrushes.White, FontSize = 22, FontWeight = FontWeights.Bold });
+                host.Children.Add(new TextBlock { Text = $"{w.Summary} · {_state.Settings.PrayerCity}", Foreground = new SolidColorBrush(WpfColor.FromRgb(148, 163, 184)), FontSize = 11, Margin = new Thickness(0, 3, 0, 0) });
+                break;
+
+            case "Focus today":
+                host.Children.Add(new TextBlock { Text = $"{_state.FocusMinutesToday} min", Foreground = WpfBrushes.White, FontSize = 22, FontWeight = FontWeights.Bold });
+                host.Children.Add(new TextBlock { Text = $"{_state.CompletedPomodorosToday} focus sessions completed", Foreground = new SolidColorBrush(WpfColor.FromRgb(148, 163, 184)), FontSize = 11, Margin = new Thickness(0, 3, 0, 0) });
+                break;
+
+            case "Next prayer":
+                var sched = UtilityServices.ComputePrayerTimes(now, _state.Settings.PrayerLat, _state.Settings.PrayerLon, _state.Settings.PrayerMethod);
+                var (next, rem) = UtilityServices.GetNextPrayer(sched, now);
+                host.Children.Add(new TextBlock { Text = $"{next.Name} · {next.Time:hh\\:mm}", Foreground = WpfBrushes.White, FontSize = 19, FontWeight = FontWeights.Bold });
+                host.Children.Add(new TextBlock { Text = $"in {(int)rem.TotalHours}h {rem.Minutes:00}m · {_state.Settings.PrayerCity}", Foreground = new SolidColorBrush(WpfColor.FromRgb(251, 191, 36)), FontSize = 11, Margin = new Thickness(0, 3, 0, 0) });
+                break;
+
+            case "World clock":
+                var c1 = _state.Settings.WorldClockCity1;
+                var c2 = _state.Settings.WorldClockCity2;
+                host.Children.Add(new TextBlock { Text = $"{c1}   {UtilityServices.GetWorldClockTime(c1)}", Foreground = WpfBrushes.White, FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+                host.Children.Add(new TextBlock { Text = $"{c2}   {UtilityServices.GetWorldClockTime(c2)}", Foreground = new SolidColorBrush(WpfColor.FromRgb(165, 175, 190)), FontSize = 14 });
+                break;
+
+            case "Moon":
+                var moon = UtilityServices.GetMoonPhase(now);
+                host.Children.Add(new TextBlock { Text = $"{moon.Icon}  {moon.IlluminationPct}%", Foreground = WpfBrushes.White, FontSize = 21, FontWeight = FontWeights.Bold });
+                host.Children.Add(new TextBlock { Text = moon.Name, Foreground = new SolidColorBrush(WpfColor.FromRgb(148, 163, 184)), FontSize = 11, Margin = new Thickness(0, 3, 0, 0) });
+                break;
+
+            case "Countdown":
+                int daysLeft = 0;
+                if (DateTime.TryParse(_state.Settings.CountdownDate, out var target))
+                    daysLeft = Math.Max(0, (target.Date - DateTime.Today).Days);
+                host.Children.Add(new TextBlock { Text = $"{daysLeft} days", Foreground = WpfBrushes.White, FontSize = 22, FontWeight = FontWeights.Bold });
+                host.Children.Add(new TextBlock { Text = _state.Settings.CountdownTitle, Foreground = new SolidColorBrush(WpfColor.FromRgb(148, 163, 184)), FontSize = 11, Margin = new Thickness(0, 3, 0, 0) });
+                break;
+
+            default: // This week
+                int done = _state.Todos.Count(t => t.IsDone);
+                int total = _state.Todos.Count;
+                host.Children.Add(new TextBlock { Text = $"{done} / {total} tasks", Foreground = WpfBrushes.White, FontSize = 21, FontWeight = FontWeights.Bold });
+                host.Children.Add(new TextBlock { Text = $"{_state.Events.Count} upcoming events", Foreground = new SolidColorBrush(WpfColor.FromRgb(148, 163, 184)), FontSize = 11, Margin = new Thickness(0, 3, 0, 0) });
+                break;
         }
     }
 
-    private async void SyncCalendar_Click(object sender, RoutedEventArgs e)
+    private async Task SyncCalendarFromSettingsAsync()
     {
-        var url = IcsUrlBox.Text.Trim();
-        _state.Settings.CalendarIcsUrl = url;
-        StateStore.Save(_state);
-        if (string.IsNullOrEmpty(url))
+        var url = _state.Settings.CalendarIcsUrl;
+        if (string.IsNullOrWhiteSpace(url))
         {
-            ShowHudPill("Paste a Google Calendar .ics URL first", "#FBBF24");
+            ShowHudPill("Paste an iCal .ics link first", "#FBBF24");
             return;
         }
         var synced = await UtilityServices.FetchIcsEventsAsync(url);
-        if (synced.Count > 0)
+        Dispatcher.Invoke(() =>
         {
-            _state.Events.RemoveAll(ev => ev.Source == "Calendar");
-            _state.Events.AddRange(synced);
-            _state.Events = _state.Events.OrderBy(ev => ev.Start).ToList();
-            RenderCalendarList();
-            StateStore.Save(_state);
-            ShowHudPill($"Synced {synced.Count} calendar events", "#34D399");
-        }
-        else
-        {
-            ShowHudPill("No upcoming events found at URL", "#FBBF24");
-        }
+            if (synced.Count > 0)
+            {
+                _state.Events.RemoveAll(ev => ev.Source == "Google Calendar");
+                _state.Events.AddRange(synced);
+                _state.Events = _state.Events.OrderBy(ev => ev.Start).ToList();
+                RenderCalendarList();
+                StateStore.Save(_state);
+                ShowHudPill($"Synced {synced.Count} events", "#34D399");
+            }
+            else
+            {
+                ShowHudPill("No upcoming events found", "#FBBF24");
+            }
+        });
     }
 
-    private void AddLocalEvent_Click(object sender, RoutedEventArgs e)
+    private void NewEventBox_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter) AddLocalEventFromBox();
+    }
+
+    private void AddLocalEvent_Click(object sender, RoutedEventArgs e) => AddLocalEventFromBox();
+
+    private void AddLocalEventFromBox()
     {
         var txt = NewEventBox.Text.Trim();
         if (string.IsNullOrEmpty(txt)) return;
@@ -1386,27 +1753,27 @@ public partial class MainWindow : Window
         CalendarEventsPanel.Children.Clear();
         var ordered = _state.Events.OrderBy(e => e.Start).ToList();
         var nextEv = ordered.FirstOrDefault(e => e.End >= DateTime.Now) ?? ordered.FirstOrDefault();
-        TodayNextEventText.Text = nextEv != null ? $"Next: {nextEv.Title} ({nextEv.Start:HH:mm})" : "No upcoming events";
+        TodayNextEventText.Text = nextEv != null ? $"{nextEv.Title} · {nextEv.Start:HH:mm}" : "Nothing scheduled";
 
-        foreach (var ev in ordered)
+        foreach (var ev in ordered.Take(6))
         {
             var card = new Border
             {
-                Background = new SolidColorBrush(WpfColor.FromArgb(20, 255, 255, 255)),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(8, 6, 8, 6),
-                Margin = new Thickness(0, 0, 0, 5)
+                Background = new SolidColorBrush(WpfColor.FromArgb(14, 255, 255, 255)),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(8, 4.5, 6, 4.5),
+                Margin = new Thickness(0, 0, 0, 4)
             };
             var row = new Grid();
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             var stack = new StackPanel();
-            stack.Children.Add(new TextBlock { Text = ev.Title, Foreground = WpfBrushes.White, FontSize = 11.5, FontWeight = FontWeights.SemiBold });
-            stack.Children.Add(new TextBlock { Text = $"{ev.Start:ddd HH:mm} - {ev.End:HH:mm} · {ev.Source}", Foreground = new SolidColorBrush(WpfColor.FromRgb(148, 163, 184)), FontSize = 10 });
+            stack.Children.Add(new TextBlock { Text = ev.Title, Foreground = WpfBrushes.White, FontSize = 11.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+            stack.Children.Add(new TextBlock { Text = $"{ev.Start:ddd HH:mm} - {ev.End:HH:mm}", Foreground = new SolidColorBrush(WpfColor.FromRgb(138, 148, 164)), FontSize = 9.5 });
             Grid.SetColumn(stack, 0);
 
-            var del = new System.Windows.Controls.Button { Content = "✕", Style = (Style)FindResource("CircleIconBtn"), Width = 20, Height = 20, FontSize = 9.5 };
+            var del = new System.Windows.Controls.Button { Content = "✕", Style = (Style)FindResource("GhostIconBtn"), Width = 18, Height = 18, FontSize = 9 };
             del.Click += (_, _) => { _state.Events.Remove(ev); RenderCalendarList(); StateStore.Save(_state); };
             Grid.SetColumn(del, 1);
 
@@ -1417,171 +1784,122 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PrayerCityCombo_Changed(object sender, SelectionChangedEventArgs e)
-    {
-        if (_isInitializing || PrayerCityCombo.SelectedItem is not string cityName) return;
-        var preset = UtilityServices.PrayerCities.FirstOrDefault(c => c.Name == cityName);
-        if (preset != null)
-        {
-            _state.Settings.PrayerCity = preset.Name;
-            _state.Settings.PrayerLat = preset.Lat;
-            _state.Settings.PrayerLon = preset.Lon;
-            _state.Settings.PrayerMethod = preset.Method;
-            UpdatePrayerDisplay(DateTime.Now);
-            StateStore.Save(_state);
-        }
-    }
-
     private void UpdatePrayerDisplay(DateTime now)
     {
         var s = _state.Settings;
         var schedule = UtilityServices.ComputePrayerTimes(now, s.PrayerLat, s.PrayerLon, s.PrayerMethod);
         var (next, rem) = UtilityServices.GetNextPrayer(schedule, now);
 
-        TodayPrayerHeader.Text = $"NEXT PRAYER · {s.PrayerCity.ToUpperInvariant()}";
-        TodayPrayerName.Text = $"{next.Name} · {next.Time:hh\\:mm}";
-        TodayPrayerCountdown.Text = $"in {(int)rem.TotalHours}h {rem.Minutes:00}m";
+        PrayerCityLabel.Text = $"{s.PrayerCity.ToUpperInvariant()} · {s.PrayerMethod.ToUpperInvariant()}";
+        PrayerNextLabel.Text = $"{next.Name} · {next.Time:hh\\:mm}";
+        PrayerCountdownLabel.Text = $"in {(int)rem.TotalHours}h {rem.Minutes:00}m";
 
-        // Sun day progress bar (05:00 to 19:00)
-        double progress = Math.Clamp((now.TimeOfDay.TotalHours - 5.0) / 14.0, 0.06, 1.0);
-        SunProgressFill.Width = Math.Round(290 * progress);
-
-        // Gentle prayer alert when within 1 minute
         var key = $"{now:yyyyMMdd}-{next.Name}";
-        if (!_isScreenshotMode && rem.TotalMinutes <= 1 && _lastNotifiedPrayer != key)
+        if (!_isScreenshotMode && s.PrayerAlertAtTime && rem.TotalMinutes <= 1 && _lastNotifiedPrayer != key)
         {
             _lastNotifiedPrayer = key;
-            ShowHudPill($"Prayer Time: {next.Name} ({s.PrayerCity})", "#FBBF24");
+            if (s.ReminderSounds) TryPlayChime();
+            if (s.PrayerPauseMedia && _isPlaying)
+            {
+                _isPlaying = false;
+                Win32Helper.SendMediaPlayPause();
+                UpdateMediaDisplay();
+            }
+            ShowHudPill($"Time to pray · {next.Name}", "#FBBF24");
         }
 
-        // Render full 6-row schedule in Focus > Prayer Times
-        PrayerSchedulePanel.Children.Clear();
-        foreach (var rowItem in schedule)
+        // Compact 5-column horizontal strip (Fajr, Dhuhr, Asr, Maghrib, Isha)
+        PrayerStripGrid.Children.Clear();
+        foreach (var item in schedule.Where(x => x.Name != "Sunrise"))
         {
-            bool isNext = rowItem.Name == next.Name;
-            var card = new Border
+            bool isNext = item.Name == next.Name;
+            var pill = new Border
             {
-                Background = isNext
-                    ? new SolidColorBrush(WpfColor.FromArgb(44, 56, 189, 248))
-                    : new SolidColorBrush(WpfColor.FromArgb(18, 255, 255, 255)),
-                BorderBrush = isNext
-                    ? new SolidColorBrush(WpfColor.FromArgb(100, 56, 189, 248))
-                    : WpfBrushes.Transparent,
+                Background = new SolidColorBrush(isNext ? WpfColor.FromArgb(36, 96, 165, 250) : WpfColor.FromArgb(14, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(isNext ? WpfColor.FromArgb(90, 96, 165, 250) : WpfColor.FromArgb(16, 255, 255, 255)),
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(9, 5, 9, 5),
-                Margin = new Thickness(0, 0, 0, 4)
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(4, 7, 4, 7),
+                Margin = new Thickness(2.5, 0, 2.5, 0)
             };
 
-            var g = new Grid();
-            g.Children.Add(new TextBlock
+            var stack = new StackPanel { HorizontalAlignment = System.Windows.HorizontalAlignment.Center };
+            stack.Children.Add(new TextBlock
             {
-                Text = isNext ? $"{rowItem.Name}  (Next)" : rowItem.Name,
-                Foreground = isNext ? WpfBrushes.White : new SolidColorBrush(WpfColor.FromRgb(203, 213, 225)),
-                FontWeight = isNext ? FontWeights.Bold : FontWeights.Normal,
-                FontSize = 11.5
-            });
-            g.Children.Add(new TextBlock
-            {
-                Text = $"{rowItem.Time:hh\\:mm}",
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-                Foreground = isNext ? new SolidColorBrush(WpfColor.FromRgb(125, 211, 252)) : WpfBrushes.White,
+                Text = item.Name,
+                Foreground = isNext ? new SolidColorBrush(WpfColor.FromRgb(147, 197, 253)) : new SolidColorBrush(WpfColor.FromRgb(138, 148, 164)),
+                FontSize = 10,
                 FontWeight = FontWeights.SemiBold,
-                FontSize = 12
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center
+            });
+            stack.Children.Add(new TextBlock
+            {
+                Text = $"{item.Time:hh\\:mm}",
+                Foreground = WpfBrushes.White,
+                FontSize = 13,
+                FontWeight = FontWeights.Bold,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                Margin = new Thickness(0, 3, 0, 0)
             });
 
-            card.Child = g;
-            PrayerSchedulePanel.Children.Add(card);
+            pill.Child = stack;
+            PrayerStripGrid.Children.Add(pill);
         }
     }
 
-    // ==================== QUICK TOOLS: MATH, CURRENCY, TRANSLATE, OCR, NOTES ====================
-    private void MathInputBox_TextChanged(object sender, TextChangedEventArgs e)
+    // ==================== QUICK TOOLS / SMART COMMAND & OCR ====================
+    private void SmartCommandBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (MathResultText == null) return;
-        MathResultText.Text = UtilityServices.EvaluateMathOrUnit(MathInputBox.Text);
+        if (SmartResultBox == null) return;
+        var res = UtilityServices.EvaluateSmartInput(SmartCommandBox.Text);
+        if (!string.IsNullOrEmpty(res))
+            SmartResultBox.Text = res;
     }
 
-    private void MathPreset_Click(object sender, RoutedEventArgs e)
+    private async void SmartCommandBox_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            var res = UtilityServices.EvaluateSmartInput(SmartCommandBox.Text);
+            if (!string.IsNullOrEmpty(res))
+            {
+                SmartResultBox.Text = res;
+            }
+            else
+            {
+                await RunQuickTranslateAsync();
+            }
+        }
+    }
+
+    private void SmartPreset_Click(object sender, RoutedEventArgs e)
     {
         if (sender is System.Windows.Controls.Button b && b.Content is string expr)
-            MathInputBox.Text = expr;
+            SmartCommandBox.Text = expr;
     }
 
-    private void CopyMathResult_Click(object sender, RoutedEventArgs e)
-    {
-        try { System.Windows.Clipboard.SetText(MathResultText.Text); } catch { }
-        ShowHudPill($"Copied: {MathResultText.Text}", "#34D399");
-    }
+    private async void QuickTranslate_Click(object sender, RoutedEventArgs e) => await RunQuickTranslateAsync();
 
-    private async Task RefreshCurrencyRatesBackgroundAsync()
+    private async Task RunQuickTranslateAsync()
     {
-        bool live = await UtilityServices.RefreshCurrencyRatesAsync();
-        Dispatcher.Invoke(() =>
+        var text = SmartCommandBox.Text.Trim();
+        if (string.IsNullOrEmpty(text)) return;
+        SmartResultBox.Text = "Translating…";
+        // Auto toggle EN <-> ID cleanly
+        string from = "en";
+        string to = "id";
+        if (text.Contains("apa", StringComparison.OrdinalIgnoreCase) || text.Contains("yang", StringComparison.OrdinalIgnoreCase) || text.Contains("tidak", StringComparison.OrdinalIgnoreCase))
         {
-            CurrencyRateStatus.Text = live
-                ? "CURRENCY CONVERTER · LIVE RATES ACTIVE"
-                : "CURRENCY CONVERTER · OFFLINE FALLBACK RATES";
-            UpdateCurrencyConversion();
-        });
-    }
-
-    private async void RefreshRates_Click(object sender, RoutedEventArgs e)
-    {
-        await RefreshCurrencyRatesBackgroundAsync();
-        ShowHudPill(UtilityServices.UsingLiveRates ? "Live currency rates updated" : "Using offline currency rates", "#34D399");
-    }
-
-    private void CurrencyChanged(object sender, EventArgs e)
-    {
-        if (!_isInitializing) UpdateCurrencyConversion();
-    }
-
-    private void CurrencySwap_Click(object sender, RoutedEventArgs e)
-    {
-        (CurrencyFromCombo.SelectedItem, CurrencyToCombo.SelectedItem) = (CurrencyToCombo.SelectedItem, CurrencyFromCombo.SelectedItem);
-        UpdateCurrencyConversion();
-    }
-
-    private void UpdateCurrencyConversion()
-    {
-        if (CurrencyAmountBox == null || CurrencyFromCombo?.SelectedItem is not string from || CurrencyToCombo?.SelectedItem is not string to)
-            return;
-
-        if (double.TryParse(CurrencyAmountBox.Text.Replace(",", ""), NumberStyles.Any, CultureInfo.InvariantCulture, out var amt))
-        {
-            double converted = UtilityServices.ConvertCurrency(amt, from, to);
-            CurrencyResultText.Text = converted >= 100
-                ? $"{converted:N2} {to}"
-                : $"{converted:0.####} {to}";
+            from = "id";
+            to = "en";
         }
-        else
-        {
-            CurrencyResultText.Text = "Enter a valid amount";
-        }
+        SmartResultBox.Text = await UtilityServices.TranslateAsync(text, from, to);
     }
 
-    private void CopyCurrencyResult_Click(object sender, RoutedEventArgs e)
+    private void CopySmartResult_Click(object sender, RoutedEventArgs e)
     {
-        try { System.Windows.Clipboard.SetText(CurrencyResultText.Text); } catch { }
-        ShowHudPill($"Copied: {CurrencyResultText.Text}", "#34D399");
-    }
-
-    private async void Translate_Click(object sender, RoutedEventArgs e)
-    {
-        int fi = Math.Clamp(TransFromCombo.SelectedIndex, 0, UtilityServices.Languages.Length - 1);
-        int ti = Math.Clamp(TransToCombo.SelectedIndex, 0, UtilityServices.Languages.Length - 1);
-        TransOutputBox.Text = "Translating…";
-        TransOutputBox.Text = await UtilityServices.TranslateAsync(
-            TransInputBox.Text,
-            UtilityServices.Languages[fi].Code,
-            UtilityServices.Languages[ti].Code);
-    }
-
-    private void CopyTranslation_Click(object sender, RoutedEventArgs e)
-    {
-        try { System.Windows.Clipboard.SetText(TransOutputBox.Text); } catch { }
-        ShowHudPill("Translation copied", "#34D399");
+        try { System.Windows.Clipboard.SetText(SmartResultBox.Text); } catch { }
+        ShowHudPill("Copied result", "#34D399");
     }
 
     private void StartSnipOcr_Click(object sender, RoutedEventArgs e) => LaunchSnipOcr();
@@ -1597,111 +1915,16 @@ public partial class MainWindow : Window
         Show();
         _isPinned = true;
         SetExpanded(true);
-        SwitchMainTab("Tools");
-        ToolSubTab_Click(ToolOcrBtn, new RoutedEventArgs());
+        SwitchToPage("Tools");
 
         if (ok == true && !string.IsNullOrEmpty(overlay.CapturedImagePath))
         {
             AddFilesToShelf([overlay.CapturedImagePath]);
-            OcrOutputBox.Text = "Running Windows Smart OCR…";
+            SmartResultBox.Text = "Reading text from screen…";
             var text = await UtilityServices.RunWindowsOcrAsync(overlay.CapturedImagePath);
-            OcrOutputBox.Text = text;
+            SmartResultBox.Text = text;
             try { System.Windows.Clipboard.SetText(text); } catch { }
-            ShowHudPill("OCR complete & snip added to Shelf", "#34D399");
+            ShowHudPill("Copied from screen", "#34D399");
         }
     }
-
-    private void CopyOcrText_Click(object sender, RoutedEventArgs e)
-    {
-        try { System.Windows.Clipboard.SetText(OcrOutputBox.Text); } catch { }
-        ShowHudPill("OCR text copied", "#34D399");
-    }
-
-    private void QuickNoteBox_TextChanged(object sender, TextChangedEventArgs e)
-    {
-        if (_isInitializing) return;
-        _state.QuickNote = QuickNoteBox.Text;
-    }
-
-    private void CopyNote_Click(object sender, RoutedEventArgs e)
-    {
-        try { System.Windows.Clipboard.SetText(QuickNoteBox.Text); } catch { }
-        ShowHudPill("Quick note copied", "#FBBF24");
-    }
-
-    private void ClearNote_Click(object sender, RoutedEventArgs e)
-    {
-        QuickNoteBox.Text = "";
-        _state.QuickNote = "";
-        StateStore.Save(_state);
-    }
-
-    // ==================== STYLE & SETTINGS (ALL PRO FEATURES FREE) ====================
-    private void SetShape_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is System.Windows.Controls.Button b && b.Tag is string shape)
-        {
-            _state.Settings.NotchStyle = shape;
-            ApplyVisualStyle();
-            StateStore.Save(_state);
-            ShowHudPill($"Style: {shape}", "#38BDF8");
-        }
-    }
-
-    private void SetSize_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is System.Windows.Controls.Button b && b.Tag is string size)
-        {
-            _state.Settings.NotchSize = size;
-            ApplyVisualStyle();
-            StateStore.Save(_state);
-            ShowHudPill($"Size: {size}", "#38BDF8");
-        }
-    }
-
-    private void SetTheme_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is System.Windows.Controls.Button b && b.Tag is string theme)
-        {
-            _state.Settings.ThemeStyle = theme;
-            ApplyVisualStyle();
-            StateStore.Save(_state);
-            ShowHudPill($"Theme: {theme}", "#38BDF8");
-        }
-    }
-
-    private void SetMascot_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is System.Windows.Controls.Button b && b.Tag is string mascot)
-        {
-            _state.Settings.MascotType = mascot;
-            DrawMascot(_animTick);
-            StateStore.Save(_state);
-            ShowHudPill($"Mascot: {mascot}", "#34D399");
-        }
-    }
-
-    private void DisplayPickerCombo_Changed(object sender, SelectionChangedEventArgs e)
-    {
-        if (_isInitializing || DisplayPickerCombo.SelectedIndex < 0) return;
-        _state.Settings.SelectedDisplayIndex = DisplayPickerCombo.SelectedIndex;
-        if (!_isScreenshotMode) PositionNotchOnSelectedDisplay();
-        StateStore.Save(_state);
-    }
-
-    private void BehaviorCheck_Changed(object sender, RoutedEventArgs e)
-    {
-        if (_isInitializing) return;
-        _state.Settings.StatusRingEnabled = StatusRingCheck.IsChecked == true;
-        _state.Settings.AutoHideFullscreen = AutoHideFsCheck.IsChecked == true;
-        _state.Settings.ShowHudPills = HudPillsCheck.IsChecked == true;
-        StateStore.Save(_state);
-    }
-
-    private void TestMessagePill_Click(object sender, RoutedEventArgs e)
-    {
-        ShowHudPill("Message Pill · New alert arrived cleanly!", "#38BDF8");
-    }
-
-    private void QuitApp_Click(object sender, RoutedEventArgs e) => Close();
 }

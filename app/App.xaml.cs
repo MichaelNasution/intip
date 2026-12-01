@@ -1,6 +1,6 @@
 using System.Windows;
 
-namespace NotchFlow;
+namespace Intip;
 
 public partial class App : System.Windows.Application
 {

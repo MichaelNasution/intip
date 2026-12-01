@@ -1,13 +1,13 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using NotchFlow.Models;
-using NotchFlow.Services;
+using Intip.Models;
+using Intip.Services;
 using Forms = System.Windows.Forms;
 using WpfBrushes = System.Windows.Media.Brushes;
 using WpfColor = System.Windows.Media.Color;
 
-namespace NotchFlow.Views;
+namespace Intip.Views;
 
 public partial class SettingsWindow : Window
 {

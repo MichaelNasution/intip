@@ -1,4 +1,4 @@
-<Application x:Class="NotchFlow.App"
+<Application x:Class="Intip.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              ShutdownMode="OnMainWindowClose">
@@ -103,7 +103,7 @@
             </Setter>
         </Style>
 
-        <!-- Primary Crisp White Pill Button (Nusa-style minimal primary CTA) -->
+        <!-- Primary Crisp White Pill Button -->
         <Style x:Key="AccentBtn" TargetType="Button" BasedOn="{StaticResource PillBtn}">
             <Setter Property="Background" Value="#F1F5F9" />
             <Setter Property="Foreground" Value="#090A0E" />

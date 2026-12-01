@@ -5,9 +5,9 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using NotchFlow.Models;
+using Intip.Models;
 
-namespace NotchFlow.Services;
+namespace Intip.Services;
 
 public static class UtilityServices
 {
@@ -175,7 +175,7 @@ public static class UtilityServices
         {
             var url = $"https://api.met.no/weatherapi/locationforecast/2.0/compact?lat={lat.ToString("0.####", CultureInfo.InvariantCulture)}&lon={lon.ToString("0.####", CultureInfo.InvariantCulture)}";
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.UserAgent.ParseAdd("NotchFlow/2.0 (Windows Desktop)");
+            req.Headers.UserAgent.ParseAdd("Intip/1.0 (Windows Desktop)");
             using var resp = await Http.SendAsync(req);
             if (resp.IsSuccessStatusCode)
             {
@@ -320,7 +320,7 @@ public static class UtilityServices
             var query = Uri.EscapeDataString($"{title} {artist}".Trim());
             var url = $"https://lrclib.net/api/search?q={query}";
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.UserAgent.ParseAdd("NotchFlow/2.0 (Windows Desktop)");
+            req.Headers.UserAgent.ParseAdd("Intip/1.0 (Windows Desktop)");
             using var resp = await Http.SendAsync(req);
             if (!resp.IsSuccessStatusCode) return GetDefaultDemoLyrics();
 

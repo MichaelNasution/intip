@@ -1,0 +1,22 @@
+# .NET / Visual Studio build outputs
+app/bin/
+app/obj/
+app/shots/
+*.user
+*.suo
+.vs/
+
+# Internal workspace & reverse-engineering artifacts
+craft.json
+build-activity.log
+feed.json
+usage.json
+investigation.cany/
+capture/
+checks/
+inbox/
+pinned/
+attachments/
+reference/
+app/MECHANICS.md
+app/mechanics.json

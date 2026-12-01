@@ -7,7 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using WpfPoint = System.Windows.Point;
 
-namespace NotchFlow.Views;
+namespace Intip.Views;
 
 public partial class SnipOverlayWindow : Window
 {
@@ -90,7 +90,7 @@ public partial class SnipOverlayWindow : Window
 
         try
         {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NotchFlow", "Snips");
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Intip", "Snips");
             Directory.CreateDirectory(dir);
             var outPath = Path.Combine(dir, $"snip-{DateTime.Now:yyyyMMdd-HHmmss}.png");
 

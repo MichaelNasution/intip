@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace NotchFlow.Services;
+namespace Intip.Services;
 
 public static class Win32Helper
 {
