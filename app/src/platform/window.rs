@@ -1,0 +1,264 @@
+use windows::core::{Result, PCWSTR};
+use windows::Win32::Foundation::{BOOL, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Gdi::{
+    CreateRectRgn, CreateRoundRectRgn, CombineRgn, DeleteObject, EnumDisplayMonitors,
+    GetMonitorInfoW, SetWindowRgn, HDC, HMONITOR, MONITORINFO, RGN_OR,
+};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Shell::{
+    SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, GetClassNameW, GetForegroundWindow, GetWindowRect, SetWindowPos,
+    ShowWindow, EVENT_SYSTEM_FOREGROUND, HWND_BOTTOM, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+/// Fixed window outer dimensions (DIP) — window is NEVER resized during animation.
+/// Width = 644 (max Ask expanded) + 2*SHADOW_PAD; Height = 202 (Lyrics) + SHADOW_PAD.
+pub const SHADOW_PAD_DIP: f32 = 24.0;
+pub const FIXED_WIN_W_DIP: f32 = 644.0 + SHADOW_PAD_DIP * 2.0; // 692 DIP
+pub const FIXED_WIN_H_DIP: f32 = 202.0 + SHADOW_PAD_DIP + 16.0; // 242 DIP
+
+pub fn init_dpi_awareness() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+/// Ensures only one live instance of Intip runs at a time (mirrors Local\NusaNotch.SingleInstance).
+/// Returns Some(mutex_handle) if we own the instance, or None if another instance is already running.
+pub fn acquire_single_instance() -> Option<HANDLE> {
+    let name: Vec<u16> = "Local\\IntipNotch.SingleInstance\0".encode_utf16().collect();
+    unsafe {
+        let h = CreateMutexW(None, false, PCWSTR(name.as_ptr())).ok()?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+            return None;
+        }
+        Some(h)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MonitorRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub is_primary: bool,
+}
+
+impl MonitorRect {
+    pub fn width(&self) -> i32 {
+        self.right - self.left
+    }
+    pub fn height(&self) -> i32 {
+        self.bottom - self.top
+    }
+}
+
+pub fn enumerate_monitors() -> Vec<MonitorRect> {
+    let mut list: Vec<MonitorRect> = Vec::new();
+    unsafe extern "system" fn cb(hmon: HMONITOR, _hdc: HDC, _rc: *mut RECT, lparam: LPARAM) -> BOOL {
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            let vec = &mut *(lparam.0 as *mut Vec<MonitorRect>);
+            vec.push(MonitorRect {
+                left: mi.rcMonitor.left,
+                top: mi.rcMonitor.top,
+                right: mi.rcMonitor.right,
+                bottom: mi.rcMonitor.bottom,
+                is_primary: (mi.dwFlags & 1) != 0,
+            });
+        }
+        BOOL(1)
+    }
+    unsafe {
+        let _ = EnumDisplayMonitors(HDC::default(), None, Some(cb), LPARAM(&mut list as *mut _ as isize));
+    }
+    if list.is_empty() {
+        list.push(MonitorRect { left: 0, top: 0, right: 1920, bottom: 1080, is_primary: true });
+    }
+    list
+}
+
+pub fn selected_monitor(index: usize) -> MonitorRect {
+    let mons = enumerate_monitors();
+    mons.get(index)
+        .copied()
+        .or_else(|| mons.iter().copied().find(|m| m.is_primary))
+        .unwrap_or(mons[0])
+}
+
+pub fn create_fixed_notch_window(
+    class_name: &[u16],
+    hinstance: windows::Win32::Foundation::HMODULE,
+    monitor: MonitorRect,
+    is_screenshot: bool,
+) -> Result<(HWND, f32, u32, u32)> {
+    let title: Vec<u16> = "Intip\0".encode_utf16().collect();
+    let ex_style = if is_screenshot {
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP
+    } else {
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP
+    };
+
+    let hwnd = unsafe {
+        CreateWindowExW(
+            ex_style,
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_POPUP,
+            monitor.left,
+            monitor.top,
+            FIXED_WIN_W_DIP as i32,
+            FIXED_WIN_H_DIP as i32,
+            None,
+            None,
+            hinstance,
+            None,
+        )?
+    };
+
+    let dpi_scale = unsafe { (GetDpiForWindow(hwnd).max(96) as f32) / 96.0 };
+    let px_w = (FIXED_WIN_W_DIP * dpi_scale).round() as u32;
+    let px_h = (FIXED_WIN_H_DIP * dpi_scale).round() as u32;
+    let x = monitor.left + (monitor.width() - px_w as i32) / 2;
+    let y = if is_screenshot { monitor.top + 40 } else { monitor.top };
+
+    unsafe {
+        let z = if is_screenshot { HWND_BOTTOM } else { HWND_TOPMOST };
+        let _ = SetWindowPos(hwnd, z, x, y, px_w as i32, px_h as i32, SWP_NOACTIVATE);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+
+    Ok((hwnd, dpi_scale, px_w, px_h))
+}
+
+pub fn position_fixed_window(hwnd: HWND, monitor: MonitorRect, dpi_scale: f32) -> (u32, u32) {
+    let px_w = (FIXED_WIN_W_DIP * dpi_scale).round() as u32;
+    let px_h = (FIXED_WIN_H_DIP * dpi_scale).round() as u32;
+    let x = monitor.left + (monitor.width() - px_w as i32) / 2;
+    let y = monitor.top;
+    unsafe {
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, px_w as i32, px_h as i32, SWP_NOACTIVATE);
+    }
+    (px_w, px_h)
+}
+
+/// Applies click-through window region via SetWindowRgn so clicks outside the notch pass straight through.
+/// In Classic mode, top edge stays square and flush with y = 0 (never rounds off top corners);
+/// includes an optional 3.5px top hover strip when closed for effortless cursor hit.
+pub fn apply_notch_hit_region(
+    hwnd: HWND,
+    x_px: i32,
+    y_px: i32,
+    w_px: i32,
+    h_px: i32,
+    radius_px: i32,
+    classic: bool,
+    classic_top_strip: bool,
+    dpi_scale: f32,
+) {
+    unsafe {
+        let r = (radius_px * 2).max(2);
+        let top_y = if classic { -radius_px } else { y_px.max(0) };
+        let rgn = CreateRoundRectRgn(
+            (x_px - 1).max(0),
+            top_y,
+            x_px + w_px + 2,
+            y_px + h_px + 2,
+            r,
+            r,
+        );
+        if classic_top_strip {
+            let strip_h = (3.5 * dpi_scale).round() as i32;
+            let extra = (14.0 * dpi_scale).round() as i32;
+            let strip = CreateRectRgn((x_px - extra).max(0), 0, x_px + w_px + extra, strip_h.max(2));
+            let _ = CombineRgn(rgn, rgn, strip, RGN_OR);
+            let _ = DeleteObject(strip);
+        }
+        // OS owns `rgn` after SetWindowRgn succeeds
+        let _ = SetWindowRgn(hwnd, rgn, true);
+    }
+}
+
+/// Clears click region completely when hidden in fullscreen (100% click-through).
+pub fn set_empty_hit_region(hwnd: HWND) {
+    unsafe {
+        let empty = CreateRectRgn(0, 0, 0, 0);
+        let _ = SetWindowRgn(hwnd, empty, true);
+    }
+}
+
+pub fn ensure_topmost(hwnd: HWND) {
+    unsafe {
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+    }
+}
+
+/// Event-driven foreground hook (replaces 1-second fullscreen polling).
+pub fn install_foreground_hook(
+    proc: unsafe extern "system" fn(HWINEVENTHOOK, u32, HWND, i32, i32, u32, u32),
+) -> HWINEVENTHOOK {
+    unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    }
+}
+
+pub fn uninstall_foreground_hook(hook: HWINEVENTHOOK) {
+    if !hook.0.is_null() {
+        unsafe {
+            let _ = UnhookWinEvent(hook);
+        }
+    }
+}
+
+/// Checks fullscreen via SHQueryUserNotificationState + foreground window rect vs monitor rect.
+pub fn is_fullscreen_active(self_hwnd: HWND, monitor: MonitorRect) -> bool {
+    unsafe {
+        if let Ok(state) = SHQueryUserNotificationState() {
+            if state == QUNS_BUSY
+                || state == QUNS_RUNNING_D3D_FULL_SCREEN
+                || state == QUNS_PRESENTATION_MODE
+            {
+                return true;
+            }
+        }
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || fg == self_hwnd {
+            return false;
+        }
+        let mut cls_buf = [0u16; 128];
+        let len = GetClassNameW(fg, &mut cls_buf) as usize;
+        let cls = String::from_utf16_lossy(&cls_buf[..len]);
+        if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+            return false;
+        }
+        let mut wr = RECT::default();
+        if GetWindowRect(fg, &mut wr).is_err() {
+            return false;
+        }
+        (wr.right - wr.left) >= monitor.width()
+            && (wr.bottom - wr.top) >= monitor.height()
+            && wr.left <= monitor.left + 2
+            && wr.top <= monitor.top + 2
+    }
+}

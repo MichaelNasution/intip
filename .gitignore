@@ -6,6 +6,10 @@ app/shots/
 *.suo
 .vs/
 
+# Rust / Cargo build outputs
+app/target/
+target/
+
 # Internal workspace & reverse-engineering artifacts
 craft.json
 build-activity.log
