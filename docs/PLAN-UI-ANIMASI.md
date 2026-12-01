@@ -314,10 +314,9 @@ Shell + semua state compact + halaman **Music** expanded (data demo boleh) + pag
 - p99 frame time tetap > 1.25× periode setelah prinsip di Bagian 3 dipatuhi.
 - Rekaman/screenshot Nusa tidak tersedia → Fase 5 dan `compare_curve` tidak bisa dikerjakan.
 
-## 9. Pertanyaan terbuka untuk user
+## 9. Keputusan User (Approved)
 
-> [!IMPORTANT]
-> 1. Bisa menyediakan rekaman & screenshot Nusa sesuai Fase 0? (blocker untuk token visual & verifikasi kurva)
-> 2. Tema buatan Intip (Obsidian, Frosted Glass, Midnight, Warm Slate) dibuang demi tampilan persis Nusa, atau disimpan sebagai opsi tambahan?
-> 3. Tetap mendukung Windows 10 1809+ seperti Nusa, atau cukup Windows 11?
-> 4. Refresh rate monitor kamu berapa (60 / 120 / 144 Hz)?
+- **Referensi Fase 0:** Disetujui (`yes`) — user akan menyediakan rekaman OBS & screenshot Nusa di `reference/nusa/`.
+- **Tema Intip:** **Semuanya dipertahankan** (`Obsidian`, `FrostedGlass`, `Midnight`, `WarmSlate`) sebagai opsi tambahan, dengan tampilan bawaan tetap mengikuti Nusa.
+- **Target OS:** **Windows 11** (`DwmSetWindowAttribute` dark chrome + rounded corners, `HostBackdropBrush`, `Segoe UI`).
+- **Refresh rate monitor:** **Otomatis menyesuaikan monitor 60, 120, 144, dan 165 Hz** (termasuk deteksi monitor aktif via `MONITORINFOEXW` + `EnumDisplaySettingsW`, `DwmGetCompositionTimingInfo`, `WM_DISPLAYCHANGE`, perpindahan monitor, dan sub-stepping spring independen refresh rate).

@@ -1,5 +1,6 @@
 use crate::gpu::{rgba, FontWeight, GpuSurface, TextAlign};
 use crate::model::{page_meta, AppState, ALL_PAGES, WIDGET_CHOICES};
+use crate::platform::window::{enumerate_monitors, selected_monitor};
 use crate::services::{PRAYER_CITIES, PRAYER_METHODS, WORLD_CITIES};
 
 #[derive(Debug, Clone)]
@@ -12,6 +13,7 @@ pub enum SettingsAction {
     ToggleReminderSounds,
     CycleStatusRing,
     CycleMascot,
+    CycleDisplay,
     SetStyle(String),
     ToggleFrostedGlass,
     CycleGlassTint,
@@ -152,7 +154,12 @@ pub fn render_settings_window(
             y = draw_toggle_row(gpu, cx, y, cw, "Hide in full screen", "Games, videos, and slides that fill the screen", s.auto_hide_fullscreen, SettingsAction::ToggleAutoHideFs, &mut hits);
             y = draw_toggle_row(gpu, cx, y, cw, "Reminder sounds", "Gentle chimes for Pomodoro, Water, and Prayer", s.reminder_sounds, SettingsAction::ToggleReminderSounds, &mut hits);
             y = draw_cycle_row(gpu, cx, y, cw, "Ring next to the clock", "Click to cycle: Water / Tasks / Battery / None", &s.status_ring_mode, SettingsAction::CycleStatusRing, &mut hits);
-            let _ = draw_cycle_row(gpu, cx, y, cw, "Notch mascot", "Optional little friend in the notch", &s.mascot_type, SettingsAction::CycleMascot, &mut hits);
+            y = draw_cycle_row(gpu, cx, y, cw, "Notch mascot", "Optional little friend in the notch", &s.mascot_type, SettingsAction::CycleMascot, &mut hits);
+            let mon = selected_monitor(s.selected_display_index);
+            let mons = enumerate_monitors();
+            let disp_idx = (s.selected_display_index % mons.len().max(1)) + 1;
+            let disp_lbl = format!("Display {disp_idx} · {} Hz", mon.refresh_hz);
+            let _ = draw_cycle_row(gpu, cx, y, cw, "Monitor & refresh rate", "Auto-adapts to 60 / 120 / 144 / 165 Hz displays", &disp_lbl, SettingsAction::CycleDisplay, &mut hits);
         }
         1 => {
             draw_header(gpu, cx, cy, cw, "Pages", "Choose which pages appear in your notch and their order. Everything is free.");
@@ -321,6 +328,10 @@ pub fn apply_settings_action(state: &mut AppState, action: &SettingsAction) -> b
             let idx = opts.iter().position(|x| *x == s.mascot_type).unwrap_or(0);
             s.mascot_type = opts[(idx + 1) % opts.len()].into();
         }
+        SettingsAction::CycleDisplay => {
+            let count = enumerate_monitors().len().max(1);
+            s.selected_display_index = (s.selected_display_index + 1) % count;
+        }
         SettingsAction::SetStyle(v) => s.notch_style = v.clone(),
         SettingsAction::ToggleFrostedGlass => s.frosted_glass = !s.frosted_glass,
         SettingsAction::CycleGlassTint => {
@@ -328,7 +339,12 @@ pub fn apply_settings_action(state: &mut AppState, action: &SettingsAction) -> b
             let idx = opts.iter().position(|x| *x == s.glass_tint).unwrap_or(1);
             s.glass_tint = opts[(idx + 1) % opts.len()];
         }
-        SettingsAction::SetTheme(v) => s.theme_style = v.clone(),
+        SettingsAction::SetTheme(v) => {
+            s.theme_style = v.clone();
+            if v == "FrostedGlass" {
+                s.frosted_glass = true;
+            }
+        }
         SettingsAction::SetTrigger(v) => s.open_trigger = v.clone(),
         SettingsAction::TogglePageIcons => s.show_page_icons_on_hover = !s.show_page_icons_on_hover,
         SettingsAction::SetAnimSpeed(v) => s.animation_speed = v.clone(),

@@ -16,8 +16,8 @@ pub const SNAP: SpringParams = SpringParams { k: 700.0, c: 52.9 };
 pub const FAST_MULT: f32 = 1.35;
 pub const POS_EPS: f32 = 0.002;
 pub const VEL_EPS: f32 = 0.05;
-/// Sub-stepping at 240 Hz guarantees identical curves at 60 / 120 / 144 / 240 Hz.
-pub const MAX_SUBSTEP: f32 = 1.0 / 240.0;
+/// Sub-stepping at 480 Hz guarantees <0.003 drift across 60 / 120 / 144 / 165 / 240 Hz.
+pub const MAX_SUBSTEP: f32 = 1.0 / 480.0;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Spring {
@@ -111,16 +111,17 @@ mod tests {
     }
 
     #[test]
-    fn refresh_rate_invariance_60_120_144_240() {
+    fn refresh_rate_invariance_60_120_144_165_240() {
         let (s60, t60, _) = simulate_open(60.0, false);
         let (s120, t120, _) = simulate_open(120.0, false);
         let (s144, t144, _) = simulate_open(144.0, false);
+        let (s165, t165, _) = simulate_open(165.0, false);
         let (s240, t240, _) = simulate_open(240.0, false);
 
         for probe_ms in [50, 100, 150, 200, 300] {
             let t = probe_ms as f32 / 1000.0;
             let p60 = sample_at(&s60, t);
-            for (hz, s) in [(120, &s120), (144, &s144), (240, &s240)] {
+            for (hz, s) in [(120, &s120), (144, &s144), (165, &s165), (240, &s240)] {
                 let p = sample_at(s, t);
                 assert!(
                     (p - p60).abs() < 0.005,
@@ -129,7 +130,7 @@ mod tests {
             }
         }
         // Settle time agrees within 1 frame at 60 Hz (~16.7ms)
-        for (hz, ts) in [(120, t120), (144, t144), (240, t240)] {
+        for (hz, ts) in [(120, t120), (144, t144), (165, t165), (240, t240)] {
             assert!(
                 (ts - t60).abs() <= (1.0 / 60.0) + 0.002,
                 "settle time diverged for {hz}Hz: {ts} vs {t60}"

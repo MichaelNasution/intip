@@ -19,10 +19,10 @@ use platform::compositor::NotchCompositor;
 use platform::frame_clock::FrameClock;
 use platform::gfx::GfxDevice;
 use platform::window::{
-    acquire_single_instance, apply_notch_hit_region, create_fixed_notch_window, ensure_topmost,
-    init_dpi_awareness, install_foreground_hook, is_fullscreen_active, position_fixed_window,
-    selected_monitor, set_empty_hit_region, uninstall_foreground_hook, MonitorRect,
-    FIXED_WIN_W_DIP,
+    acquire_single_instance, apply_notch_hit_region, apply_win11_window_chrome,
+    create_fixed_notch_window, ensure_topmost, init_dpi_awareness, install_foreground_hook,
+    is_fullscreen_active, position_fixed_window, selected_monitor, set_empty_hit_region,
+    uninstall_foreground_hook, MonitorRect, FIXED_WIN_W_DIP,
 };
 use render::{
     draw_compact_surface, draw_expanded_surface, draw_offscreen_state, HitRegion, NotchAction,
@@ -62,6 +62,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_DISPLAYCHANGE: u32 = 0x007E;
 const TIMER_MINUTE: usize = 1;
 const TIMER_POMO_SEC: usize = 2;
 const TIMER_COLLAPSE: usize = 3;
@@ -257,7 +258,8 @@ fn main() {
     let gfx = GfxDevice::new().expect("Failed to initialize Direct3D11/Direct2D");
     let mut comp = NotchCompositor::new(hwnd, &gfx, dpi_scale)
         .expect("Failed to initialize Windows.UI.Composition");
-    let clock = FrameClock::new().expect("Failed to create high-resolution waitable timer");
+    let mut clock = FrameClock::new().expect("Failed to create high-resolution waitable timer");
+    clock.set_monitor_refresh_hz(monitor.refresh_hz);
 
     comp.apply_backdrop_style(state.settings.frosted_glass, state.settings.glass_tint, &state.settings.theme_style);
     comp.set_equalizer_playing(rt.is_playing, initial_compact != CompactKind::Minimal);
@@ -882,10 +884,37 @@ unsafe extern "system" fn fg_event_hook(
     }
 }
 
+fn sync_display_and_refresh(ctx: &mut AppCtx) {
+    let mon = selected_monitor(ctx.state.settings.selected_display_index);
+    ctx.monitor = mon;
+    ctx.clock.set_monitor_refresh_hz(mon.refresh_hz);
+    let _ = position_fixed_window(ctx.hwnd, mon, ctx.dpi_scale);
+    let new_dpi = unsafe { (GetDpiForWindow(ctx.hwnd).max(96) as f32) / 96.0 };
+    if (new_dpi - ctx.dpi_scale).abs() > 0.01 {
+        ctx.dpi_scale = new_dpi;
+        let _ = position_fixed_window(ctx.hwnd, mon, new_dpi);
+        let _ = ctx.comp.update_dpi(&ctx.gfx, new_dpi);
+        ctx.compact_dirty = true;
+        ctx.page_dirty = true;
+        ctx.blur_dirty = true;
+    }
+}
+
 unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => {
             return LRESULT(MA_NOACTIVATE as isize);
+        }
+        WM_DISPLAYCHANGE => {
+            APP.with(|cell| {
+                if let Some(ref mut ctx) = *cell.borrow_mut() {
+                    sync_display_and_refresh(ctx);
+                    sync_dirty_surfaces(ctx);
+                    apply_compositor_frame(ctx);
+                    update_settled_hit_region(ctx);
+                }
+            });
+            return LRESULT(0);
         }
         WM_DPICHANGED => {
             let new_dpi = (wparam.0 & 0xFFFF) as u32;
@@ -1311,13 +1340,14 @@ fn open_settings_window() {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 760,
-                560,
+                616,
                 None,
                 None,
                 hinstance,
                 None,
             )
         } {
+            apply_win11_window_chrome(shwnd);
             let mut rc = RECT::default();
             unsafe {
                 let _ = ShowWindow(shwnd, SW_SHOW);
@@ -1391,6 +1421,7 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM
                                     if !ctx.state.settings.enabled_pages.iter().any(|p| p.eq_ignore_ascii_case(&ctx.rt.active_page)) {
                                         ctx.rt.active_page = ctx.state.settings.enabled_pages[0].clone();
                                     }
+                                    sync_display_and_refresh(ctx);
                                     ctx.comp.apply_backdrop_style(ctx.state.settings.frosted_glass, ctx.state.settings.glass_tint, &ctx.state.settings.theme_style);
                                     let ck = compute_compact_kind(&ctx.state, &ctx.rt);
                                     ctx.sm.set_compact_kind(ck);

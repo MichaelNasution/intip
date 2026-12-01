@@ -1,8 +1,10 @@
 use windows::core::{Result, PCWSTR};
 use windows::Win32::Foundation::{BOOL, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::{
-    CreateRectRgn, CreateRoundRectRgn, CombineRgn, DeleteObject, EnumDisplayMonitors,
-    GetMonitorInfoW, SetWindowRgn, HDC, HMONITOR, MONITORINFO, RGN_OR,
+    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, EnumDisplayMonitors,
+    EnumDisplaySettingsW, GetMonitorInfoW, SetWindowRgn, DEVMODEW, ENUM_CURRENT_SETTINGS, HDC,
+    HMONITOR, MONITORINFOEXW, RGN_OR,
 };
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -52,6 +54,7 @@ pub struct MonitorRect {
     pub right: i32,
     pub bottom: i32,
     pub is_primary: bool,
+    pub refresh_hz: u32,
 }
 
 impl MonitorRect {
@@ -63,21 +66,61 @@ impl MonitorRect {
     }
 }
 
+pub fn query_monitor_refresh_hz(device_name: &[u16; 32]) -> u32 {
+    let mut dm = DEVMODEW {
+        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    let dev_ptr = if device_name[0] != 0 {
+        PCWSTR(device_name.as_ptr())
+    } else {
+        PCWSTR::null()
+    };
+    unsafe {
+        if EnumDisplaySettingsW(dev_ptr, ENUM_CURRENT_SETTINGS, &mut dm).as_bool()
+            && dm.dmDisplayFrequency >= 30
+        {
+            return dm.dmDisplayFrequency;
+        }
+    }
+    60
+}
+
+/// Applies Windows 11 native dark titlebar and rounded corners to standard windows (Settings).
+pub fn apply_win11_window_chrome(hwnd: HWND) {
+    unsafe {
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(20), // DWMWA_USE_IMMERSIVE_DARK_MODE
+            &dark as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let corner: i32 = 2; // DWMWCP_ROUND
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(33), // DWMWA_WINDOW_CORNER_PREFERENCE
+            &corner as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
 pub fn enumerate_monitors() -> Vec<MonitorRect> {
     let mut list: Vec<MonitorRect> = Vec::new();
     unsafe extern "system" fn cb(hmon: HMONITOR, _hdc: HDC, _rc: *mut RECT, lparam: LPARAM) -> BOOL {
-        let mut mi = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+        let mut mi = MONITORINFOEXW::default();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(hmon, &mut mi as *mut MONITORINFOEXW as *mut _).as_bool() {
             let vec = &mut *(lparam.0 as *mut Vec<MonitorRect>);
+            let refresh_hz = query_monitor_refresh_hz(&mi.szDevice);
             vec.push(MonitorRect {
-                left: mi.rcMonitor.left,
-                top: mi.rcMonitor.top,
-                right: mi.rcMonitor.right,
-                bottom: mi.rcMonitor.bottom,
-                is_primary: (mi.dwFlags & 1) != 0,
+                left: mi.monitorInfo.rcMonitor.left,
+                top: mi.monitorInfo.rcMonitor.top,
+                right: mi.monitorInfo.rcMonitor.right,
+                bottom: mi.monitorInfo.rcMonitor.bottom,
+                is_primary: (mi.monitorInfo.dwFlags & 1) != 0,
+                refresh_hz,
             });
         }
         BOOL(1)
@@ -86,7 +129,15 @@ pub fn enumerate_monitors() -> Vec<MonitorRect> {
         let _ = EnumDisplayMonitors(HDC::default(), None, Some(cb), LPARAM(&mut list as *mut _ as isize));
     }
     if list.is_empty() {
-        list.push(MonitorRect { left: 0, top: 0, right: 1920, bottom: 1080, is_primary: true });
+        let dev = [0u16; 32];
+        list.push(MonitorRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+            is_primary: true,
+            refresh_hz: query_monitor_refresh_hz(&dev),
+        });
     }
     list
 }
