@@ -14,7 +14,7 @@ pub const CALENDAR: &str = "\u{E787}";
 pub const PRAYER: &str = "\u{E708}";
 pub const TOOLS: &str = "\u{E90F}";
 pub const SETTINGS: &str = "\u{E713}";
-pub const LYRICS: &str = "\u{E8D2}";
+pub const LYRICS: &str = "\u{E8BD}";
 pub const PREV: &str = "\u{E892}";
 pub const NEXT: &str = "\u{E893}";
 pub const PLAY: &str = "\u{E768}";
@@ -34,6 +34,14 @@ pub const PLUS: &str = "\u{E710}";
 pub const MINUS: &str = "\u{E738}";
 pub const WEATHER_CLOUD: &str = "\u{E753}";
 pub const GLOBE: &str = "\u{E909}";
+pub const CHEVRON_LEFT: &str = "\u{E76B}";
+pub const CHEVRON_RIGHT: &str = "\u{E76C}";
+pub const EDIT: &str = "\u{E70F}";
+pub const CLIPBOARD: &str = "\u{E77F}";
+pub const LIGHTNING: &str = "\u{E945}";
+pub const WIFI: &str = "\u{E701}";
+pub const TRAY_DROP: &str = "\u{E896}";
+pub const LYRICS_FILLED: &str = "\u{E8BD}";
 
 pub fn page_icon_glyph(id: &str) -> &'static str {
     match id {

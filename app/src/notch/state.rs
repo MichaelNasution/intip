@@ -1,9 +1,6 @@
-use crate::anim::spring::{Spring, SNAP};
+use crate::anim::spring::{Spring, CLOSE, OPEN, SNAP};
 use crate::notch::geometry::{compact_geom, expanded_geom, CompactKind, ExpandedKind, NotchGeom};
 
-/// Estimate until Fase 0 TOKENS.md is measured from OBS recordings.
-#[allow(dead_code)]
-pub const HOVER_OPEN_DELAY_MS: u32 = 0;
 pub const HOVER_CLOSE_DELAY_MS: u32 = 250;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,26 +11,45 @@ pub enum ShellState {
     Expanded(ExpandedKind),
 }
 
-/// Pure animation & state machine driving all notch geometry and transitions.
+/// Pure animation and state machine driving live 4D notch springs, morphing, and trackpad scrub.
 pub struct NotchStateMachine {
     pub shell: ShellState,
     pub compact_kind: CompactKind,
     pub expanded_kind: ExpandedKind,
+    pub compact_override_geom: Option<NotchGeom>,
     pub open_spring: Spring,
-    pub morph_spring: Spring,
-    pub morph_from: NotchGeom,
-    pub morph_to: NotchGeom,
+    pub w_spring: Spring,
+    pub h_spring: Spring,
+    pub r_spring: Spring,
+    pub ear_spring: Spring,
+    pub scale_spring: Spring,
+    pub morph_fade_spring: Spring,
+    pub morph_crossfading: bool,
     pub slide_spring: Spring,
     pub slide_dir: f32,
     pub sliding_pages: bool,
+    pub dots_hover_spring: Spring,
+    pub scrub_active: bool,
+    pub scrub_offset: f32,
+    pub scrub_from_geom: NotchGeom,
+    pub scrub_to_geom: NotchGeom,
     pub is_pinned: bool,
     pub fullscreen_hidden: bool,
 }
 
 impl NotchStateMachine {
-    pub fn new(initial_expanded: bool, compact: CompactKind, expanded: ExpandedKind) -> Self {
+    pub fn new(
+        initial_expanded: bool,
+        compact: CompactKind,
+        expanded: ExpandedKind,
+        initial_scale: f32,
+    ) -> Self {
         let init_open = if initial_expanded { 1.0 } else { 0.0 };
-        let exp_g = expanded_geom(expanded);
+        let g = if initial_expanded {
+            expanded_geom(expanded)
+        } else {
+            compact_geom(compact)
+        };
         Self {
             shell: if initial_expanded {
                 ShellState::Expanded(expanded)
@@ -42,13 +58,23 @@ impl NotchStateMachine {
             },
             compact_kind: compact,
             expanded_kind: expanded,
+            compact_override_geom: None,
             open_spring: Spring::new(init_open),
-            morph_spring: Spring::new(1.0),
-            morph_from: exp_g,
-            morph_to: exp_g,
+            w_spring: Spring::new(g.w),
+            h_spring: Spring::new(g.h),
+            r_spring: Spring::new(g.radius),
+            ear_spring: Spring::new(g.ear),
+            scale_spring: Spring::new(initial_scale),
+            morph_fade_spring: Spring::new(1.0),
+            morph_crossfading: false,
             slide_spring: Spring::new(1.0),
             slide_dir: 1.0,
             sliding_pages: false,
+            dots_hover_spring: Spring::new(0.0),
+            scrub_active: false,
+            scrub_offset: 0.0,
+            scrub_from_geom: g,
+            scrub_to_geom: g,
             is_pinned: initial_expanded,
             fullscreen_hidden: false,
         }
@@ -58,74 +84,229 @@ impl NotchStateMachine {
         matches!(self.shell, ShellState::Expanded(_))
     }
 
+    pub fn current_compact_geom(&self) -> NotchGeom {
+        if let Some(ov) = self.compact_override_geom {
+            if self.compact_kind == CompactKind::Lyrics {
+                return ov;
+            }
+        }
+        compact_geom(self.compact_kind)
+    }
+
+    fn set_geom_targets(&mut self, g: NotchGeom) {
+        self.w_spring.set_target(g.w);
+        self.h_spring.set_target(g.h);
+        self.r_spring.set_target(g.radius);
+        self.ear_spring.set_target(g.ear);
+    }
+
+    fn snap_geom_immediate(&mut self, g: NotchGeom) {
+        self.w_spring.pos = g.w;
+        self.w_spring.target = g.w;
+        self.w_spring.vel = 0.0;
+        self.h_spring.pos = g.h;
+        self.h_spring.target = g.h;
+        self.h_spring.vel = 0.0;
+        self.r_spring.pos = g.radius;
+        self.r_spring.target = g.radius;
+        self.r_spring.vel = 0.0;
+        self.ear_spring.pos = g.ear;
+        self.ear_spring.target = g.ear;
+        self.ear_spring.vel = 0.0;
+    }
+
     pub fn expand(&mut self, kind: ExpandedKind) {
         self.expanded_kind = kind;
-        let g = expanded_geom(kind);
-        self.morph_from = g;
-        self.morph_to = g;
-        self.morph_spring = Spring::new(1.0);
+        self.scrub_active = false;
+        self.scrub_offset = 0.0;
         self.shell = ShellState::Expanded(kind);
         self.open_spring.set_target(1.0);
+        self.set_geom_targets(expanded_geom(kind));
     }
 
     pub fn collapse(&mut self) {
         self.is_pinned = false;
+        self.scrub_active = false;
+        self.scrub_offset = 0.0;
+        self.sliding_pages = false;
+        self.morph_crossfading = false;
+        self.dots_hover_spring.set_target(0.0);
         self.shell = ShellState::Collapsed(self.compact_kind);
         self.open_spring.set_target(0.0);
+        self.set_geom_targets(self.current_compact_geom());
     }
 
-    pub fn morph_expanded(&mut self, new_kind: ExpandedKind) {
+    pub fn morph_expanded(&mut self, new_kind: ExpandedKind, crossfade: bool) {
         if self.expanded_kind == new_kind {
             return;
         }
-        let cur = self.current_expanded_geom();
         self.expanded_kind = new_kind;
-        self.morph_from = cur;
-        self.morph_to = expanded_geom(new_kind);
-        self.morph_spring = Spring::new(0.0);
-        self.morph_spring.set_target(1.0);
         if self.is_expanded() {
             self.shell = ShellState::Expanded(new_kind);
+            if !self.scrub_active {
+                self.set_geom_targets(expanded_geom(new_kind));
+            }
+            if crossfade {
+                self.morph_fade_spring = Spring::new(0.0);
+                self.morph_fade_spring.set_target(1.0);
+                self.morph_crossfading = true;
+            }
         }
     }
 
-    pub fn set_compact_kind(&mut self, kind: CompactKind) {
+    pub fn set_compact_kind(&mut self, kind: CompactKind, lyrics_geom: Option<NotchGeom>) {
         self.compact_kind = kind;
+        self.compact_override_geom = if kind == CompactKind::Lyrics {
+            lyrics_geom
+        } else {
+            None
+        };
         if matches!(self.shell, ShellState::Collapsed(_)) {
             self.shell = ShellState::Collapsed(kind);
+            self.set_geom_targets(self.current_compact_geom());
         }
+    }
+
+    pub fn set_size_scale_target(&mut self, scale: f32) {
+        self.scale_spring.set_target(scale);
+    }
+
+    pub fn set_dots_hovered(&mut self, hovered: bool) {
+        self.dots_hover_spring.set_target(if hovered { 1.0 } else { 0.0 });
     }
 
     pub fn trigger_page_slide(&mut self, dir: f32) {
+        self.scrub_active = false;
+        self.scrub_offset = 0.0;
         self.slide_dir = if dir >= 0.0 { 1.0 } else { -1.0 };
         self.slide_spring = Spring::new(0.0);
         self.slide_spring.set_target(1.0);
         self.sliding_pages = true;
     }
 
-    pub fn current_expanded_geom(&self) -> NotchGeom {
-        self.morph_from.lerp(self.morph_to, self.morph_spring.pos.clamp(0.0, 1.0))
-    }
+    /// Accumulates horizontal trackpad delta (-1.0..1.0) with rubber-band clamping at edges.
+    pub fn apply_trackpad_delta(
+        &mut self,
+        delta: f32,
+        at_first: bool,
+        at_last: bool,
+        from_geom: NotchGeom,
+        to_geom: NotchGeom,
+    ) {
+        if !self.is_expanded() {
+            return;
+        }
+        self.sliding_pages = false;
+        if !self.scrub_active {
+            self.scrub_active = true;
+            self.scrub_from_geom = from_geom;
+        }
+        self.scrub_to_geom = to_geom;
 
-    pub fn current_geom(&self, scale: f32) -> NotchGeom {
-        let closed = compact_geom(self.compact_kind);
-        let opened = self.current_expanded_geom();
-        let t = self.open_spring.pos.clamp(0.0, 1.0);
-        closed.lerp(opened, t).scaled(scale)
-    }
+        let step = delta / 280.0;
+        let pushing_left_edge = at_first && (self.scrub_offset + step) < 0.0;
+        let pushing_right_edge = at_last && (self.scrub_offset + step) > 0.0;
 
-    pub fn target_geom(&self, scale: f32) -> NotchGeom {
-        if self.is_expanded() {
-            expanded_geom(self.expanded_kind).scaled(scale)
+        if pushing_left_edge || pushing_right_edge {
+            self.scrub_offset = (self.scrub_offset + step * 0.18).clamp(-0.14, 0.14);
         } else {
-            compact_geom(self.compact_kind).scaled(scale)
+            let max_neg = if at_first { -0.14 } else { -1.0 };
+            let max_pos = if at_last { 0.14 } else { 1.0 };
+            self.scrub_offset = (self.scrub_offset + step).clamp(max_neg, max_pos);
+        }
+
+        let frac = if pushing_left_edge || pushing_right_edge {
+            0.0
+        } else {
+            self.scrub_offset.abs().clamp(0.0, 1.0)
+        };
+        let live = self.scrub_from_geom.lerp(self.scrub_to_geom, frac);
+        self.snap_geom_immediate(live);
+    }
+
+    /// Resolves trackpad gesture release: returns `Some(+1 / -1)` when committing page change.
+    pub fn finish_trackpad_scrub(&mut self, at_first: bool, at_last: bool) -> Option<i32> {
+        if !self.scrub_active {
+            return None;
+        }
+        let off = self.scrub_offset;
+        self.scrub_active = false;
+        self.scrub_offset = 0.0;
+
+        let blocked = (off < 0.0 && at_first) || (off > 0.0 && at_last);
+        if !blocked && off.abs() >= 0.22 {
+            let dir = if off > 0.0 { 1.0 } else { -1.0 };
+            self.slide_dir = dir;
+            self.slide_spring = Spring::new(off.abs().clamp(0.0, 0.95));
+            self.slide_spring.set_target(1.0);
+            self.sliding_pages = true;
+            Some(dir as i32)
+        } else {
+            self.slide_dir = if off >= 0.0 { 1.0 } else { -1.0 };
+            self.slide_spring = Spring::new(off.abs().clamp(0.0, 0.95));
+            self.slide_spring.set_target(0.0);
+            self.sliding_pages = false;
+            self.set_geom_targets(expanded_geom(self.expanded_kind));
+            None
         }
     }
 
-    /// Advances all normalized springs by QPC `dt`. Returns `(settled, slide_just_finished)`.
-    pub fn step(&mut self, dt: f32, fast: bool) -> (bool, bool) {
+    pub fn current_geom_unscaled(&self) -> NotchGeom {
+        NotchGeom {
+            w: self.w_spring.pos.max(60.0),
+            h: self.h_spring.pos.max(20.0),
+            radius: self.r_spring.pos.max(4.0),
+            ear: self.ear_spring.pos.max(2.0),
+        }
+    }
+
+    pub fn current_geom(&self, _fallback_scale: f32) -> NotchGeom {
+        self.current_geom_unscaled().scaled(self.scale_spring.pos)
+    }
+
+    pub fn target_geom(&self, _fallback_scale: f32) -> NotchGeom {
+        let g = if self.is_expanded() {
+            expanded_geom(self.expanded_kind)
+        } else {
+            self.current_compact_geom()
+        };
+        g.scaled(self.scale_spring.target)
+    }
+
+    /// Advances all normalized and 4D geometry springs by QPC `dt`.
+    /// Returns `(settled, slide_just_finished, morph_fade_just_finished)`.
+    pub fn step(&mut self, dt: f32, fast: bool) -> (bool, bool, bool) {
         let open_done = self.open_spring.step_open_close(dt, fast);
-        let morph_done = self.morph_spring.step(dt, SNAP, fast);
+
+        let geom_params = if self.is_expanded() {
+            if self.open_spring.pos < 0.96 {
+                OPEN
+            } else {
+                SNAP
+            }
+        } else {
+            CLOSE
+        };
+
+        let w_done = self.w_spring.step_scaled_tol(dt, geom_params, fast, 0.35, 2.0);
+        let h_done = self.h_spring.step_scaled_tol(dt, geom_params, fast, 0.35, 2.0);
+        let r_done = self.r_spring.step_scaled_tol(dt, geom_params, fast, 0.15, 1.0);
+        let e_done = self.ear_spring.step_scaled_tol(dt, geom_params, fast, 0.15, 1.0);
+        let sc_done = self.scale_spring.step(dt, SNAP, fast);
+        let dots_done = self.dots_hover_spring.step(dt, SNAP, fast);
+
+        let mut morph_fade_finished = false;
+        let morph_done = if self.morph_crossfading {
+            let done = self.morph_fade_spring.step(dt, SNAP, fast);
+            if done {
+                self.morph_crossfading = false;
+                morph_fade_finished = true;
+            }
+            done
+        } else {
+            true
+        };
+
         let mut slide_finished = false;
         let slide_done = if self.sliding_pages {
             let done = self.slide_spring.step(dt, SNAP, fast);
@@ -134,16 +315,73 @@ impl NotchStateMachine {
                 slide_finished = true;
             }
             done
+        } else if (self.slide_spring.pos - self.slide_spring.target).abs() > 0.002 {
+            self.slide_spring.step(dt, SNAP, fast)
         } else {
             true
         };
-        (open_done && morph_done && slide_done, slide_finished)
+
+        let settled = open_done
+            && w_done
+            && h_done
+            && r_done
+            && e_done
+            && sc_done
+            && dots_done
+            && morph_done
+            && slide_done
+            && !self.scrub_active;
+
+        (settled, slide_finished, morph_fade_finished)
     }
 
     #[allow(dead_code)]
     pub fn is_settled(&self) -> bool {
         self.open_spring.is_settled()
-            && self.morph_spring.is_settled()
+            && (self.w_spring.pos - self.w_spring.target).abs() < 0.35
+            && (self.h_spring.pos - self.h_spring.target).abs() < 0.35
+            && self.scale_spring.is_settled()
+            && self.dots_hover_spring.is_settled()
+            && (!self.morph_crossfading || self.morph_fade_spring.is_settled())
             && (!self.sliding_pages || self.slide_spring.is_settled())
+            && !self.scrub_active
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_4d_spring_morphs_continuously_without_jumps() {
+        let mut sm = NotchStateMachine::new(false, CompactKind::Idle, ExpandedKind::Standard, 1.0);
+        sm.set_compact_kind(CompactKind::Lyrics, None);
+        let prev_w = sm.current_geom(1.0).w;
+        assert_eq!(prev_w, 160.0);
+        sm.step(1.0 / 120.0, false);
+        let next_w = sm.current_geom(1.0).w;
+        assert!(next_w > prev_w && next_w < 360.0, "expected continuous morph, got {next_w}");
+
+        sm.expand(ExpandedKind::Lyrics);
+        let mid_w = sm.current_geom(1.0).w;
+        assert!((mid_w - next_w).abs() < 1.0, "expand should preserve in-flight position");
+    }
+
+    #[test]
+    fn trackpad_scrub_clamps_edges_and_commits() {
+        let mut sm = NotchStateMachine::new(true, CompactKind::Media, ExpandedKind::Lyrics, 1.0);
+        let g_lyr = expanded_geom(ExpandedKind::Lyrics);
+        let g_std = expanded_geom(ExpandedKind::Standard);
+
+        // Edge clamp when pushing left on first tab
+        sm.apply_trackpad_delta(-200.0, true, false, g_lyr, g_lyr);
+        assert!(sm.scrub_offset > -0.15 && sm.scrub_offset < 0.0);
+        assert!(sm.finish_trackpad_scrub(true, false).is_none());
+
+        // Forward scrub beyond threshold interpolates geometry and commits
+        sm.apply_trackpad_delta(140.0, true, false, g_lyr, g_std);
+        assert!(sm.scrub_offset >= 0.45);
+        assert!(sm.current_geom_unscaled().w < 520.0 && sm.current_geom_unscaled().w > 400.0);
+        assert_eq!(sm.finish_trackpad_scrub(true, false), Some(1));
     }
 }

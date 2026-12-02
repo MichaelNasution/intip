@@ -1,7 +1,7 @@
 use crate::model::AppState;
 use crate::platform::gfx::{rgba, D2dCanvas, FontWeight, TextAlign};
 use crate::ui::icons;
-use crate::ui::pages::{HitRegion, NotchAction, NotchRuntime};
+use crate::ui::pages::{calendar, hit_hover, HitRegion, NotchAction, NotchRuntime};
 use crate::ui::theme::ThemeTokens;
 
 pub fn draw(
@@ -14,77 +14,223 @@ pub fn draw(
     h: f32,
     hits: &mut Vec<HitRegion>,
 ) {
-    let done = state.todos.iter().filter(|t| t.is_done).count();
-    let total = state.todos.len();
-
-    canvas.fill_rounded_rect(x, y + 2.0, w - 114.0, 24.0, 8.0, rgba(255, 255, 255, 0.07));
-    canvas.draw_rounded_rect(x, y + 2.0, w - 114.0, 24.0, 8.0, 1.0, rgba(255, 255, 255, 0.12));
-    let draft = if rt.todo_draft.is_empty() { "Type a task and press Enter..." } else { rt.todo_draft.as_str() };
-    canvas.draw_text(
-        draft,
-        x + 10.0,
-        y + 2.0,
-        w - 130.0,
-        24.0,
-        ThemeTokens::FONT_XS + 0.5,
-        FontWeight::Normal,
-        TextAlign::Left,
-        false,
-        if rt.todo_draft.is_empty() { ThemeTokens::text_muted() } else { ThemeTokens::text_primary() },
-    );
-
-    canvas.draw_text(
-        &format!("{done}/{total}"),
-        x + w - 108.0,
-        y + 2.0,
-        46.0,
-        24.0,
-        ThemeTokens::FONT_XS,
-        FontWeight::SemiBold,
-        TextAlign::Center,
-        false,
-        ThemeTokens::text_muted(),
-    );
-
-    canvas.fill_rounded_rect(x + w - 56.0, y + 2.0, 56.0, 24.0, 8.0, ThemeTokens::cta_bg());
-    canvas.draw_text("Add", x + w - 56.0, y + 2.0, 56.0, 24.0, ThemeTokens::FONT_XS + 0.5, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::cta_fg());
-    hits.push(HitRegion { x: x + w - 56.0, y: y + 2.0, w: 56.0, h: 24.0, action: NotchAction::TodoAddQuick });
-
-    let mut ry = y + 32.0;
-    if state.todos.is_empty() {
-        let body_h = (h - 36.0).max(58.0);
-        canvas.fill_rounded_rect(x, ry, w, body_h, ThemeTokens::RADIUS_MD, ThemeTokens::card_bg());
-        canvas.draw_rounded_rect(x, ry, w, body_h, ThemeTokens::RADIUS_MD, 1.0, ThemeTokens::card_border());
-        canvas.draw_text("No tasks yet", x, ry + 16.0, w, 18.0, ThemeTokens::FONT_SM, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_primary());
-        canvas.draw_text("Type above and press Enter to add", x, ry + 36.0, w, 16.0, ThemeTokens::FONT_XS, FontWeight::Normal, TextAlign::Center, false, ThemeTokens::text_muted());
+    if rt.todo_show_calendar {
+        calendar::draw(canvas, state, x, y + 6.0, w, h - 8.0, hits);
+        let bx = x + 4.0;
+        let by = y + h - 22.0;
+        canvas.fill_rounded_rect(bx, by, 68.0, 20.0, 10.0, rgba(255, 255, 255, 0.10));
+        canvas.draw_text("< Tasks", bx, by, 68.0, 20.0, ThemeTokens::FONT_XS, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_primary());
+        hits.push(HitRegion { x: bx, y: by, w: 68.0, h: 20.0, action: NotchAction::TodoToggleCalendar });
         return;
     }
 
-    for (idx, item) in state.todos.iter().take(3).enumerate() {
-        canvas.fill_rounded_rect(x, ry, w, 24.0, ThemeTokens::RADIUS_SM, rgba(255, 255, 255, 0.05));
-        let cbx = x + 12.0;
-        let cby = ry + 12.0;
-        if item.is_done {
-            canvas.fill_circle(cbx, cby, 6.0, ThemeTokens::accent_green());
-            canvas.draw_fluent_icon(icons::CHECK, cbx - 6.0, ry, 12.0, 24.0, 8.0, rgba(0, 0, 0, 1.0));
-        } else {
-            canvas.draw_arc_ring(cbx, cby, 5.5, 1.2, 1.0, rgba(255, 255, 255, 0.35), rgba(0, 0, 0, 0.0));
-        }
+    let done = state.todos.iter().filter(|t| t.is_done).count();
+    let total = state.todos.len();
+    let left_w = (w * 0.43).max(152.0);
+    let right_x = x + left_w + 10.0;
+    let right_w = (w - left_w - 10.0).max(120.0);
+
+    // Left column: large done/total, circular Calendar button, "Task Done Today", Add & Edit pills
+    let count_lbl = format!("{done}/{total}");
+    let count_w = canvas.measure_text_width(&count_lbl, 28.0, FontWeight::Bold);
+    canvas.draw_text(
+        &count_lbl,
+        x + 2.0,
+        y + 8.0,
+        count_w + 8.0,
+        34.0,
+        28.0,
+        FontWeight::Bold,
+        TextAlign::Left,
+        false,
+        ThemeTokens::text_primary(),
+    );
+
+    let cal_cx = x + count_w + 26.0;
+    let cal_cy = y + 26.0;
+    let cal_hov = hit_hover(rt, cal_cx - 14.0, cal_cy - 14.0, 28.0, 28.0);
+    canvas.fill_circle(cal_cx, cal_cy, 13.5, rgba(255, 255, 255, if cal_hov { 0.14 } else { 0.08 }));
+    canvas.draw_fluent_icon(icons::CALENDAR, cal_cx - 13.5, cal_cy - 13.5, 27.0, 27.0, 12.0, ThemeTokens::text_primary());
+    canvas.fill_circle(cal_cx + 9.0, cal_cy - 9.0, 3.0, rgba(59, 130, 246, 1.0));
+    hits.push(HitRegion { x: cal_cx - 14.0, y: cal_cy - 14.0, w: 28.0, h: 28.0, action: NotchAction::TodoToggleCalendar });
+
+    canvas.draw_text(
+        "Task Done Today",
+        x + 2.0,
+        y + 48.0,
+        left_w - 4.0,
+        16.0,
+        ThemeTokens::FONT_SM,
+        FontWeight::Normal,
+        TextAlign::Left,
+        false,
+        ThemeTokens::text_secondary(),
+    );
+
+    let btn_y = y + 72.0;
+    let btn_w = ((left_w - 8.0) * 0.5).max(68.0);
+    let add_bg = if rt.todo_adding {
+        ThemeTokens::accent_green()
+    } else if hit_hover(rt, x, btn_y, btn_w, 26.0) {
+        rgba(255, 255, 255, 0.14)
+    } else {
+        rgba(255, 255, 255, 0.08)
+    };
+    canvas.fill_rounded_rect(x, btn_y, btn_w, 26.0, 13.0, add_bg);
+    canvas.draw_fluent_icon(
+        icons::ADD,
+        x + 7.0,
+        btn_y,
+        12.0,
+        26.0,
+        9.0,
+        if rt.todo_adding { rgba(0, 0, 0, 1.0) } else { ThemeTokens::text_primary() },
+    );
+    canvas.draw_text(
+        "Add Task",
+        x + 19.0,
+        btn_y,
+        btn_w - 22.0,
+        26.0,
+        ThemeTokens::FONT_XS,
+        FontWeight::SemiBold,
+        TextAlign::Left,
+        false,
+        if rt.todo_adding { rgba(0, 0, 0, 1.0) } else { ThemeTokens::text_primary() },
+    );
+    hits.push(HitRegion {
+        x,
+        y: btn_y,
+        w: btn_w,
+        h: 26.0,
+        action: if rt.todo_adding { NotchAction::TodoCancelAdd } else { NotchAction::TodoStartAdd },
+    });
+
+    let ed_x = x + btn_w + 6.0;
+    let ed_bg = if rt.todo_editing {
+        rgba(255, 255, 255, 0.18)
+    } else if hit_hover(rt, ed_x, btn_y, btn_w, 26.0) {
+        rgba(255, 255, 255, 0.14)
+    } else {
+        rgba(255, 255, 255, 0.08)
+    };
+    canvas.fill_rounded_rect(ed_x, btn_y, btn_w, 26.0, 13.0, ed_bg);
+    canvas.draw_fluent_icon(icons::EDIT, ed_x + 7.0, btn_y, 12.0, 26.0, 9.0, ThemeTokens::text_primary());
+    canvas.draw_text(
+        if rt.todo_editing { "Done Edit" } else { "Edit Task" },
+        ed_x + 20.0,
+        btn_y,
+        btn_w - 22.0,
+        26.0,
+        ThemeTokens::FONT_XS,
+        FontWeight::SemiBold,
+        TextAlign::Left,
+        false,
+        ThemeTokens::text_primary(),
+    );
+    hits.push(HitRegion { x: ed_x, y: btn_y, w: btn_w, h: 26.0, action: NotchAction::TodoToggleEdit });
+
+    // Right column: rounded container holding inline Add form or task cards
+    let box_y = y + 6.0;
+    let box_h = (h - 14.0).max(88.0);
+    canvas.fill_rounded_rect(right_x, box_y, right_w, box_h, 12.0, rgba(255, 255, 255, 0.04));
+
+    if rt.todo_adding {
+        let pad = 8.0;
+        let iw = right_w - pad * 2.0;
+        canvas.fill_rounded_rect(right_x + pad, box_y + 8.0, iw, 24.0, 7.0, rgba(255, 255, 255, 0.08));
+        canvas.draw_rounded_rect(right_x + pad, box_y + 8.0, iw, 24.0, 7.0, 1.0, ThemeTokens::accent_green());
+        canvas.fill_circle(right_x + pad + 10.0, box_y + 20.0, 3.0, ThemeTokens::accent_green());
+        let title_txt = if rt.todo_draft.is_empty() { "Task title" } else { rt.todo_draft.as_str() };
         canvas.draw_text(
-            &item.title,
-            x + 26.0,
-            ry,
-            w - 54.0,
+            title_txt,
+            right_x + pad + 18.0,
+            box_y + 8.0,
+            iw - 22.0,
             24.0,
-            ThemeTokens::FONT_SM,
+            ThemeTokens::FONT_XS + 0.5,
             FontWeight::Normal,
             TextAlign::Left,
             false,
-            if item.is_done { ThemeTokens::text_muted() } else { ThemeTokens::text_primary() },
+            if rt.todo_draft.is_empty() { ThemeTokens::text_muted() } else { ThemeTokens::text_primary() },
         );
-        hits.push(HitRegion { x, y: ry, w: w - 26.0, h: 24.0, action: NotchAction::TodoToggle(idx) });
-        canvas.draw_fluent_icon(icons::CLOSE, x + w - 22.0, ry, 18.0, 24.0, 8.5, ThemeTokens::text_muted());
-        hits.push(HitRegion { x: x + w - 24.0, y: ry, w: 22.0, h: 24.0, action: NotchAction::TodoDelete(idx) });
-        ry += 27.0;
+        hits.push(HitRegion { x: right_x + pad, y: box_y + 8.0, w: iw, h: 24.0, action: NotchAction::TodoFocusInput });
+
+        let row2_y = box_y + 38.0;
+        canvas.fill_rounded_rect(right_x + pad, row2_y, iw - 54.0, 20.0, 6.0, rgba(255, 255, 255, 0.06));
+        canvas.draw_text(&rt.todo_draft_time, right_x + pad + 8.0, row2_y, iw - 66.0, 20.0, 9.5, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_secondary());
+
+        let daily_x = right_x + pad + iw - 48.0;
+        canvas.fill_rounded_rect(
+            daily_x,
+            row2_y,
+            48.0,
+            20.0,
+            6.0,
+            if rt.todo_draft_daily { rgba(52, 199, 89, 0.28) } else { rgba(255, 255, 255, 0.07) },
+        );
+        canvas.draw_text("Daily", daily_x, row2_y, 48.0, 20.0, 9.5, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_primary());
+        hits.push(HitRegion { x: daily_x, y: row2_y, w: 48.0, h: 20.0, action: NotchAction::TodoToggleDaily });
+
+        let row3_y = box_y + box_h - 28.0;
+        let act_w = (iw - 8.0) * 0.5;
+        canvas.fill_rounded_rect(right_x + pad, row3_y, act_w, 22.0, 7.0, rgba(255, 255, 255, 0.08));
+        canvas.draw_text("Cancel", right_x + pad, row3_y, act_w, 22.0, ThemeTokens::FONT_XS, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_secondary());
+        hits.push(HitRegion { x: right_x + pad, y: row3_y, w: act_w, h: 22.0, action: NotchAction::TodoCancelAdd });
+
+        let save_x = right_x + pad + act_w + 8.0;
+        canvas.fill_rounded_rect(save_x, row3_y, act_w, 22.0, 7.0, ThemeTokens::accent_green());
+        canvas.draw_text("Save", save_x, row3_y, act_w, 22.0, ThemeTokens::FONT_XS, FontWeight::Bold, TextAlign::Center, false, rgba(0, 0, 0, 1.0));
+        hits.push(HitRegion { x: save_x, y: row3_y, w: act_w, h: 22.0, action: NotchAction::TodoAddQuick });
+        return;
+    }
+
+    if state.todos.is_empty() {
+        canvas.draw_text("No tasks yet", right_x, box_y + 24.0, right_w, 18.0, ThemeTokens::FONT_SM, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_primary());
+        canvas.draw_text("Click Add Task to create one", right_x, box_y + 44.0, right_w, 16.0, ThemeTokens::FONT_XS, FontWeight::Normal, TextAlign::Center, false, ThemeTokens::text_muted());
+        return;
+    }
+
+    let mut ry = box_y + 6.0;
+    for (idx, item) in state.todos.iter().take(2).enumerate() {
+        let card_h = 38.0;
+        let card_bg = if item.is_done {
+            rgba(34, 197, 94, 0.16)
+        } else {
+            rgba(255, 255, 255, 0.055)
+        };
+        canvas.fill_rounded_rect(right_x + 6.0, ry, right_w - 12.0, card_h, 9.0, card_bg);
+
+        let cbx = right_x + 18.0;
+        let cby = ry + card_h * 0.5;
+        if item.is_done {
+            canvas.fill_circle(cbx, cby, 6.5, ThemeTokens::accent_green());
+            canvas.draw_fluent_icon(icons::CHECK, cbx - 6.5, cby - 6.5, 13.0, 13.0, 8.0, rgba(0, 0, 0, 1.0));
+        } else {
+            canvas.draw_arc_ring(cbx, cby, 6.0, 1.3, 1.0, rgba(255, 255, 255, 0.42), rgba(0, 0, 0, 0.0));
+        }
+
+        let tx = right_x + 32.0;
+        let tw = right_w - if rt.todo_editing { 62.0 } else { 42.0 };
+        if item.is_done {
+            canvas.draw_strikethrough_text(&item.title, tx, ry + 5.0, tw, 15.0, ThemeTokens::FONT_XS + 0.5, FontWeight::SemiBold, rgba(226, 232, 240, 0.78));
+        } else {
+            canvas.draw_text(&item.title, tx, ry + 5.0, tw, 15.0, ThemeTokens::FONT_XS + 0.5, FontWeight::SemiBold, TextAlign::Left, false, ThemeTokens::text_primary());
+        }
+        let sub = if item.is_daily {
+            format!("{} · Daily", item.time_label)
+        } else {
+            item.time_label.clone()
+        };
+        canvas.draw_text(&sub, tx, ry + 20.0, tw, 13.0, 9.5, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_muted());
+
+        if rt.todo_editing {
+            hits.push(HitRegion { x: right_x + 6.0, y: ry, w: right_w - 34.0, h: card_h, action: NotchAction::TodoToggle(idx) });
+            canvas.draw_fluent_icon(icons::CLOSE, right_x + right_w - 28.0, ry, 20.0, card_h, 9.0, ThemeTokens::accent_rose());
+            hits.push(HitRegion { x: right_x + right_w - 30.0, y: ry, w: 24.0, h: card_h, action: NotchAction::TodoDelete(idx) });
+        } else {
+            hits.push(HitRegion { x: right_x + 6.0, y: ry, w: right_w - 12.0, h: card_h, action: NotchAction::TodoToggle(idx) });
+        }
+        ry += card_h + 6.0;
     }
 }

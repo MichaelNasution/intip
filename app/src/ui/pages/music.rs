@@ -21,11 +21,10 @@ pub fn draw(
     hits: &mut Vec<HitRegion>,
 ) {
     let show_lyrics = rt.show_lyrics_inline && state.settings.show_lyrics;
-    let left_w = if show_lyrics { (w * 0.46).max(200.0) } else { w };
+    let left_w = if show_lyrics { (w * 0.43).max(196.0) } else { w };
     let lx = x;
 
-    // Top row: 56x56 album art (WIC decoded or #1C1C1E Nusa empty state) + track metadata
-    let art_y = y + 4.0;
+    let art_y = if show_lyrics { y + 10.0 } else { y + 4.0 };
     let art_size = 56.0;
     if let Some((aw, ah, ref pixels)) = rt.album_art_bgra {
         canvas.draw_bgra_rounded(aw, ah, pixels, lx, art_y, art_size, art_size, 12.0);
@@ -41,7 +40,7 @@ pub fn draw(
     canvas.draw_text(
         &rt.track_title,
         tx,
-        art_y + 4.0,
+        art_y + 8.0,
         tw,
         18.0,
         ThemeTokens::FONT_BASE,
@@ -53,7 +52,7 @@ pub fn draw(
     canvas.draw_text(
         &rt.track_artist,
         tx,
-        art_y + 23.0,
+        art_y + 27.0,
         tw,
         16.0,
         ThemeTokens::FONT_SM,
@@ -62,11 +61,11 @@ pub fn draw(
         false,
         ThemeTokens::text_secondary(),
     );
-    if !rt.track_source.is_empty() {
+    if !rt.track_source.is_empty() && !show_lyrics {
         canvas.draw_text(
             &rt.track_source,
             tx,
-            art_y + 39.0,
+            art_y + 43.0,
             tw,
             14.0,
             ThemeTokens::FONT_XS,
@@ -77,9 +76,8 @@ pub fn draw(
         );
     }
 
-    // Middle row: Volume slider popover (when speaker toggled) OR Nusa progress scrubber
-    let mid_y = art_y + 64.0;
-    if rt.show_volume_popover {
+    let mid_y = art_y + if show_lyrics { 68.0 } else { 64.0 };
+    if rt.show_volume_popover && !show_lyrics {
         let mute_hov = hit_hover(rt, lx, mid_y - 2.0, 22.0, 20.0);
         canvas.draw_fluent_icon(
             if rt.muted || rt.volume_pct == 0 { icons::MUTE } else { icons::VOLUME },
@@ -103,7 +101,7 @@ pub fn draw(
         let sl_cy = mid_y + 8.0;
         let ratio = (rt.volume_pct as f32 / 100.0).clamp(0.0, 1.0);
         canvas.fill_rounded_rect(sl_x, sl_cy - 2.0, sl_w, 4.0, 2.0, rgba(255, 255, 255, 0.16));
-        canvas.fill_rounded_rect(sl_x, sl_cy - 2.0, sl_w * ratio, 4.0, 2.0, ThemeTokens::accent_green());
+        canvas.fill_rounded_rect(sl_x, sl_cy - 2.0, sl_w * ratio, 4.0, 2.0, rgba(255, 255, 255, 0.94));
         canvas.fill_circle(sl_x + sl_w * ratio, sl_cy, 4.5, rgba(255, 255, 255, 1.0));
         hits.push(HitRegion {
             x: sl_x - 4.0,
@@ -149,25 +147,22 @@ pub fn draw(
             mid_y,
             34.0,
             16.0,
-            ThemeTokens::FONT_XS,
+            ThemeTokens::FONT_XS + 0.5,
             FontWeight::Normal,
             TextAlign::Left,
             false,
-            ThemeTokens::text_muted(),
+            rgba(226, 232, 240, 0.85),
         );
         let bar_x = lx + 36.0;
         let bar_w = (left_w - 78.0).max(50.0);
         let bar_cy = mid_y + 8.0;
         let hov_bar = hit_hover(rt, bar_x - 4.0, mid_y - 4.0, bar_w + 8.0, 22.0);
-        canvas.fill_rounded_rect(bar_x, bar_cy - 1.5, bar_w, 3.0, 1.5, rgba(255, 255, 255, 0.18));
+        canvas.fill_rounded_rect(bar_x, bar_cy - 1.75, bar_w, 3.5, 1.75, rgba(255, 255, 255, 0.22));
         if ratio > 0.0 {
-            canvas.fill_rounded_rect(bar_x, bar_cy - 1.5, bar_w * ratio, 3.0, 1.5, rgba(241, 245, 249, 0.92));
-            canvas.fill_circle(
-                bar_x + bar_w * ratio,
-                bar_cy,
-                if hov_bar { 5.0 } else { 3.8 },
-                rgba(255, 255, 255, 1.0),
-            );
+            canvas.fill_rounded_rect(bar_x, bar_cy - 1.75, bar_w * ratio, 3.5, 1.75, rgba(255, 255, 255, 0.94));
+            if hov_bar || rt.scrub_preview_ratio.is_some() {
+                canvas.fill_circle(bar_x + bar_w * ratio, bar_cy, 4.5, rgba(255, 255, 255, 1.0));
+            }
         }
         hits.push(HitRegion {
             x: bar_x - 4.0,
@@ -182,94 +177,134 @@ pub fn draw(
             mid_y,
             38.0,
             16.0,
-            ThemeTokens::FONT_XS,
+            ThemeTokens::FONT_XS + 0.5,
             FontWeight::Normal,
             TextAlign::Right,
             false,
-            ThemeTokens::text_muted(),
+            rgba(226, 232, 240, 0.85),
         );
     }
 
-    // Bottom row: 5 Nusa controls centered across left_w ([Lyrics] << Play/Pause >> [Volume])
-    let ctrl_y = (mid_y + 22.0).min(y + h - 30.0);
-    let slots = 5.0;
-    let step = (left_w / slots).min(56.0);
-    let group_w = step * slots;
-    let gx0 = lx + (left_w - group_w) * 0.5;
-
-    let lyr_x = gx0;
-    let lyr_hov = hit_hover(rt, lyr_x, ctrl_y, step, 28.0);
-    if show_lyrics || lyr_hov {
-        canvas.fill_circle(lyr_x + step * 0.5, ctrl_y + 14.0, 13.0, rgba(255, 255, 255, if show_lyrics { 0.14 } else { 0.08 }));
-    }
-    canvas.draw_fluent_icon(
-        icons::LYRICS,
-        lyr_x,
-        ctrl_y,
-        step,
-        28.0,
-        12.5,
-        if show_lyrics { ThemeTokens::accent_rose() } else { ThemeTokens::text_secondary() },
-    );
-    hits.push(HitRegion { x: lyr_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::ToggleLyrics });
-
-    let prev_x = gx0 + step;
-    if hit_hover(rt, prev_x, ctrl_y, step, 28.0) {
-        canvas.fill_circle(prev_x + step * 0.5, ctrl_y + 14.0, 13.0, rgba(255, 255, 255, 0.10));
-    }
-    canvas.draw_fluent_icon(icons::PREV, prev_x, ctrl_y, step, 28.0, 13.0, ThemeTokens::text_primary());
-    hits.push(HitRegion { x: prev_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::MediaPrev });
-
-    let play_x = gx0 + step * 2.0;
-    let play_hov = hit_hover(rt, play_x, ctrl_y, step, 28.0);
-    canvas.fill_circle(
-        play_x + step * 0.5,
-        ctrl_y + 14.0,
-        15.0,
-        if play_hov { rgba(255, 255, 255, 1.0) } else { ThemeTokens::cta_bg() },
-    );
-    canvas.draw_fluent_icon(
-        if rt.is_playing { icons::PAUSE } else { icons::PLAY },
-        play_x + if rt.is_playing { 0.0 } else { 1.0 },
-        ctrl_y,
-        step,
-        28.0,
-        13.5,
-        ThemeTokens::cta_fg(),
-    );
-    hits.push(HitRegion { x: play_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::MediaPlayPause });
-
-    let next_x = gx0 + step * 3.0;
-    if hit_hover(rt, next_x, ctrl_y, step, 28.0) {
-        canvas.fill_circle(next_x + step * 0.5, ctrl_y + 14.0, 13.0, rgba(255, 255, 255, 0.10));
-    }
-    canvas.draw_fluent_icon(icons::NEXT, next_x, ctrl_y, step, 28.0, 13.0, ThemeTokens::text_primary());
-    hits.push(HitRegion { x: next_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::MediaNext });
-
-    let vol_x = gx0 + step * 4.0;
-    let vol_hov = hit_hover(rt, vol_x, ctrl_y, step, 28.0);
-    if rt.show_volume_popover || vol_hov {
-        canvas.fill_circle(vol_x + step * 0.5, ctrl_y + 14.0, 13.0, rgba(255, 255, 255, if rt.show_volume_popover { 0.14 } else { 0.08 }));
-    }
-    canvas.draw_fluent_icon(
-        if rt.muted || rt.volume_pct == 0 { icons::MUTE } else { icons::VOLUME },
-        vol_x,
-        ctrl_y,
-        step,
-        28.0,
-        12.5,
-        if rt.show_volume_popover { ThemeTokens::accent_green() } else { ThemeTokens::text_secondary() },
-    );
-    hits.push(HitRegion { x: vol_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::ToggleVolumePopover });
-
-    // Right column: Nusa vertical divider + synced lyrics or honest empty/loading state
+    // Clean icon-only transport controls matching Nusa (no big white circle behind Play/Pause)
+    let ctrl_y = (mid_y + 24.0).min(y + h - 28.0);
     if show_lyrics {
-        let div_x = lx + left_w + 6.0;
-        canvas.draw_line(div_x, y + 6.0, div_x, y + h - 6.0, 1.0, rgba(255, 255, 255, 0.09));
+        let slots = 4.0;
+        let step = (left_w / slots).min(46.0);
+        let gx0 = lx + 12.0;
 
-        let rx = div_x + 12.0;
-        let rw = (w - left_w - 18.0).max(80.0);
-        let mid = y + h * 0.5;
+        let lyr_hov = hit_hover(rt, gx0, ctrl_y, step, 28.0);
+        if lyr_hov {
+            canvas.fill_circle(gx0 + step * 0.5, ctrl_y + 14.0, 13.0, rgba(255, 255, 255, 0.10));
+        }
+        canvas.draw_fluent_icon(icons::LYRICS_FILLED, gx0, ctrl_y, step, 28.0, 14.0, rgba(255, 255, 255, 1.0));
+        hits.push(HitRegion { x: gx0, y: ctrl_y, w: step, h: 28.0, action: NotchAction::ToggleLyrics });
+
+        let prev_x = gx0 + step;
+        if hit_hover(rt, prev_x, ctrl_y, step, 28.0) {
+            canvas.fill_circle(prev_x + step * 0.5, ctrl_y + 14.0, 13.0, rgba(255, 255, 255, 0.10));
+        }
+        canvas.draw_fluent_icon(icons::PREV, prev_x, ctrl_y, step, 28.0, 14.0, rgba(255, 255, 255, 0.96));
+        hits.push(HitRegion { x: prev_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::MediaPrev });
+
+        let play_x = gx0 + step * 2.0;
+        if hit_hover(rt, play_x, ctrl_y, step, 28.0) {
+            canvas.fill_circle(play_x + step * 0.5, ctrl_y + 14.0, 14.0, rgba(255, 255, 255, 0.12));
+        }
+        canvas.draw_fluent_icon(
+            if rt.is_playing { icons::PAUSE } else { icons::PLAY },
+            play_x + if rt.is_playing { 0.0 } else { 1.0 },
+            ctrl_y,
+            step,
+            28.0,
+            16.5,
+            rgba(255, 255, 255, 1.0),
+        );
+        hits.push(HitRegion { x: play_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::MediaPlayPause });
+
+        let next_x = gx0 + step * 3.0;
+        if hit_hover(rt, next_x, ctrl_y, step, 28.0) {
+            canvas.fill_circle(next_x + step * 0.5, ctrl_y + 14.0, 13.0, rgba(255, 255, 255, 0.10));
+        }
+        canvas.draw_fluent_icon(icons::NEXT, next_x, ctrl_y, step, 28.0, 14.0, rgba(255, 255, 255, 0.96));
+        hits.push(HitRegion { x: next_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::MediaNext });
+    } else {
+        // Lyrics left, << Play/Pause >> centered, Volume right
+        let lyr_x = lx + 12.0;
+        if hit_hover(rt, lyr_x, ctrl_y, 32.0, 28.0) {
+            canvas.fill_circle(lyr_x + 16.0, ctrl_y + 14.0, 13.0, rgba(255, 255, 255, 0.10));
+        }
+        canvas.draw_fluent_icon(
+            icons::LYRICS,
+            lyr_x,
+            ctrl_y,
+            32.0,
+            28.0,
+            13.5,
+            rgba(226, 232, 240, 0.85),
+        );
+        hits.push(HitRegion { x: lyr_x, y: ctrl_y, w: 32.0, h: 28.0, action: NotchAction::ToggleLyrics });
+
+        let center_x = lx + left_w * 0.5;
+        let step = 44.0;
+        let prev_x = center_x - step * 1.5;
+        if hit_hover(rt, prev_x, ctrl_y, step, 28.0) {
+            canvas.fill_circle(prev_x + step * 0.5, ctrl_y + 14.0, 13.0, rgba(255, 255, 255, 0.10));
+        }
+        canvas.draw_fluent_icon(icons::PREV, prev_x, ctrl_y, step, 28.0, 14.5, rgba(255, 255, 255, 0.96));
+        hits.push(HitRegion { x: prev_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::MediaPrev });
+
+        let play_x = center_x - step * 0.5;
+        if hit_hover(rt, play_x, ctrl_y, step, 28.0) {
+            canvas.fill_circle(play_x + step * 0.5, ctrl_y + 14.0, 14.0, rgba(255, 255, 255, 0.12));
+        }
+        canvas.draw_fluent_icon(
+            if rt.is_playing { icons::PAUSE } else { icons::PLAY },
+            play_x + if rt.is_playing { 0.0 } else { 1.0 },
+            ctrl_y,
+            step,
+            28.0,
+            17.0,
+            rgba(255, 255, 255, 1.0),
+        );
+        hits.push(HitRegion { x: play_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::MediaPlayPause });
+
+        let next_x = center_x + step * 0.5;
+        if hit_hover(rt, next_x, ctrl_y, step, 28.0) {
+            canvas.fill_circle(next_x + step * 0.5, ctrl_y + 14.0, 13.0, rgba(255, 255, 255, 0.10));
+        }
+        canvas.draw_fluent_icon(icons::NEXT, next_x, ctrl_y, step, 28.0, 14.5, rgba(255, 255, 255, 0.96));
+        hits.push(HitRegion { x: next_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::MediaNext });
+
+        let vol_x = lx + left_w - 42.0;
+        let vol_hov = hit_hover(rt, vol_x, ctrl_y, 32.0, 28.0);
+        if rt.show_volume_popover || vol_hov {
+            canvas.fill_circle(
+                vol_x + 16.0,
+                ctrl_y + 14.0,
+                13.0,
+                rgba(255, 255, 255, if rt.show_volume_popover { 0.14 } else { 0.08 }),
+            );
+        }
+        canvas.draw_fluent_icon(
+            if rt.muted || rt.volume_pct == 0 { icons::MUTE } else { icons::VOLUME },
+            vol_x,
+            ctrl_y,
+            32.0,
+            28.0,
+            13.0,
+            if rt.show_volume_popover { ThemeTokens::accent_green() } else { rgba(226, 232, 240, 0.85) },
+        );
+        hits.push(HitRegion { x: vol_x, y: ctrl_y, w: 32.0, h: 28.0, action: NotchAction::ToggleVolumePopover });
+    }
+
+    // Right column: thin vertical divider + left-aligned synced lyrics
+    if show_lyrics {
+        let div_x = lx + left_w + 8.0;
+        canvas.draw_line(div_x, y + 6.0, div_x, y + h - 10.0, 1.0, rgba(255, 255, 255, 0.10));
+
+        let rx = div_x + 16.0;
+        let rw = (w - left_w - 26.0).max(90.0);
+        let mid = y + h * 0.5 - 6.0;
 
         match rt.lyrics_state {
             LyricsState::Synced | LyricsState::Plain if !rt.lyrics.is_empty() => {
@@ -282,36 +317,36 @@ pub fn draw(
                     rx,
                     mid - 42.0,
                     rw,
-                    20.0,
+                    22.0,
                     ThemeTokens::FONT_SM,
                     FontWeight::Normal,
-                    TextAlign::Center,
+                    TextAlign::Left,
                     false,
-                    rgba(203, 213, 225, 0.34),
+                    rgba(226, 232, 240, 0.36),
                 );
                 canvas.draw_text(
                     cur_txt,
                     rx,
-                    mid - 19.0,
+                    mid - 16.0,
                     rw,
-                    38.0,
-                    ThemeTokens::FONT_BASE + 0.5,
-                    FontWeight::SemiBold,
-                    TextAlign::Center,
+                    40.0,
+                    ThemeTokens::FONT_BASE + 1.0,
+                    FontWeight::Bold,
+                    TextAlign::Left,
                     true,
                     rgba(255, 255, 255, 1.0),
                 );
                 canvas.draw_text(
                     next_txt,
                     rx,
-                    mid + 21.0,
+                    mid + 26.0,
                     rw,
-                    20.0,
+                    36.0,
                     ThemeTokens::FONT_SM,
                     FontWeight::Normal,
-                    TextAlign::Center,
-                    false,
-                    rgba(203, 213, 225, 0.48),
+                    TextAlign::Left,
+                    true,
+                    rgba(226, 232, 240, 0.50),
                 );
                 hits.push(HitRegion {
                     x: rx,
@@ -322,16 +357,16 @@ pub fn draw(
                 });
             }
             LyricsState::Loading => {
-                canvas.draw_text("Searching lyrics...", rx, mid - 10.0, rw, 20.0, ThemeTokens::FONT_SM, FontWeight::Normal, TextAlign::Center, false, ThemeTokens::text_secondary());
+                canvas.draw_text("Searching lyrics...", rx, mid - 10.0, rw, 20.0, ThemeTokens::FONT_SM, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_secondary());
             }
             LyricsState::NotFound => {
-                canvas.draw_text("No synced lyrics found", rx, mid - 10.0, rw, 20.0, ThemeTokens::FONT_SM, FontWeight::Normal, TextAlign::Center, false, ThemeTokens::text_muted());
+                canvas.draw_text("Lyrics not available", rx, mid - 10.0, rw, 20.0, ThemeTokens::FONT_SM, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_muted());
             }
             LyricsState::Offline => {
-                canvas.draw_text("Offline: lyrics unavailable", rx, mid - 10.0, rw, 20.0, ThemeTokens::FONT_SM, FontWeight::Normal, TextAlign::Center, false, ThemeTokens::text_muted());
+                canvas.draw_text("Offline: lyrics unavailable", rx, mid - 10.0, rw, 20.0, ThemeTokens::FONT_SM, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_muted());
             }
             _ => {
-                canvas.draw_text("Play a track to sync lyrics", rx, mid - 10.0, rw, 20.0, ThemeTokens::FONT_SM, FontWeight::Normal, TextAlign::Center, false, ThemeTokens::text_muted());
+                canvas.draw_text("Play a track to sync lyrics", rx, mid - 10.0, rw, 20.0, ThemeTokens::FONT_SM, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_muted());
             }
         }
     }

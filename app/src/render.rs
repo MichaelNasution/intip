@@ -1,17 +1,16 @@
 use crate::model::AppState;
 use crate::notch::geometry::{CompactKind, NotchGeom};
+use crate::platform::compositor::COMPACT_SURF_W;
 use crate::platform::gfx::{rgba, D2dCanvas, FontWeight, TextAlign};
 use crate::services;
 use crate::time_util::LocalDateTime;
 use crate::ui::icons;
 use crate::ui::pages::{self, draw_mascot, hit_hover};
 use crate::ui::theme::ThemeTokens;
-use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 
-pub use crate::ui::pages::{HitRegion, NotchAction, NotchRuntime};
+pub use crate::ui::pages::{HitRegion, HudKind, NotchAction, NotchRuntime};
 
-/// Draws the cached Compact Pill surface (340 x 44 DIP, centered inside the compact clip).
-/// Redrawn ONLY when clock minute, compact kind, status ring, mascot, or HUD message changes.
+/// Draws the cached Compact Pill surface centered inside the compact clip.
 pub fn draw_compact_surface(
     canvas: &D2dCanvas<'_>,
     state: &AppState,
@@ -21,84 +20,213 @@ pub fn draw_compact_surface(
     pill_h: f32,
 ) {
     let s = &state.settings;
-    let surf_w = 340.0;
-    let x0 = (surf_w - pill_w) * 0.5;
+    let x0 = (COMPACT_SURF_W - pill_w) * 0.5;
     let y0 = 0.0;
 
-    if let Some(ref msg) = rt.hud_message {
-        let pw = (pill_w - 28.0).max(80.0);
-        let px = x0 + 14.0;
-        let py = y0 + (pill_h - 20.0) * 0.5;
-        canvas.fill_circle(px + 6.0, py + 10.0, 3.0, ThemeTokens::accent_green());
+    if let Some(ref hud) = rt.hud_message {
+        match hud {
+            HudKind::Volume { pct, muted } => {
+                canvas.draw_fluent_icon(
+                    if *muted || *pct == 0 { icons::MUTE } else { icons::VOLUME },
+                    x0 + 14.0,
+                    y0,
+                    20.0,
+                    pill_h,
+                    12.0,
+                    ThemeTokens::text_primary(),
+                );
+                let bx = x0 + 40.0;
+                let bw = (pill_w - 86.0).max(60.0);
+                let cy = y0 + pill_h * 0.5;
+                canvas.fill_rounded_rect(bx, cy - 2.0, bw, 4.0, 2.0, rgba(255, 255, 255, 0.22));
+                let fill_w = bw * ((*pct as f32) / 100.0).clamp(0.0, 1.0);
+                if fill_w > 1.0 {
+                    canvas.fill_rounded_rect(bx, cy - 2.0, fill_w, 4.0, 2.0, rgba(255, 255, 255, 0.96));
+                }
+                canvas.draw_text(
+                    &format!("{pct}%"),
+                    x0 + pill_w - 42.0,
+                    y0,
+                    30.0,
+                    pill_h,
+                    ThemeTokens::FONT_XS,
+                    FontWeight::SemiBold,
+                    TextAlign::Right,
+                    false,
+                    ThemeTokens::text_secondary(),
+                );
+            }
+            HudKind::Toggle { icon, label, on } => {
+                canvas.draw_fluent_icon(
+                    icon,
+                    x0 + 16.0,
+                    y0,
+                    18.0,
+                    pill_h,
+                    12.0,
+                    if *on { ThemeTokens::text_primary() } else { ThemeTokens::text_muted() },
+                );
+                canvas.draw_text(
+                    label,
+                    x0 + 38.0,
+                    y0,
+                    (pill_w - 92.0).max(80.0),
+                    pill_h,
+                    ThemeTokens::FONT_SM,
+                    FontWeight::SemiBold,
+                    TextAlign::Left,
+                    false,
+                    ThemeTokens::text_primary(),
+                );
+                canvas.draw_text(
+                    if *on { "On" } else { "Off" },
+                    x0 + pill_w - 48.0,
+                    y0,
+                    32.0,
+                    pill_h,
+                    ThemeTokens::FONT_XS + 0.5,
+                    FontWeight::SemiBold,
+                    TextAlign::Right,
+                    false,
+                    if *on { ThemeTokens::accent_green() } else { ThemeTokens::text_muted() },
+                );
+            }
+            HudKind::Notification { app, title, body } => {
+                canvas.fill_circle(x0 + 23.0, y0 + pill_h * 0.5, 7.5, ThemeTokens::accent_green());
+                canvas.draw_fluent_icon(icons::CHECK, x0 + 15.5, y0, 15.0, pill_h, 8.5, rgba(0, 0, 0, 1.0));
+                let summary = if body.is_empty() {
+                    if title.is_empty() { app.clone() } else { title.clone() }
+                } else if title.is_empty() {
+                    format!("{app}: {body}")
+                } else {
+                    format!("{title}: {body}")
+                };
+                canvas.draw_text(
+                    &summary,
+                    x0 + 36.0,
+                    y0,
+                    (pill_w - 72.0).max(80.0),
+                    pill_h,
+                    ThemeTokens::FONT_SM,
+                    FontWeight::SemiBold,
+                    TextAlign::Left,
+                    false,
+                    ThemeTokens::text_primary(),
+                );
+                canvas.draw_text(
+                    "•••",
+                    x0 + pill_w - 34.0,
+                    y0,
+                    22.0,
+                    pill_h,
+                    ThemeTokens::FONT_XS,
+                    FontWeight::Bold,
+                    TextAlign::Right,
+                    false,
+                    ThemeTokens::text_muted(),
+                );
+            }
+            HudKind::Text(msg) => {
+                canvas.fill_circle(x0 + 20.0, y0 + pill_h * 0.5, 3.0, ThemeTokens::accent_green());
+                canvas.draw_text(
+                    msg,
+                    x0 + 30.0,
+                    y0,
+                    (pill_w - 46.0).max(80.0),
+                    pill_h,
+                    ThemeTokens::FONT_XS + 0.5,
+                    FontWeight::SemiBold,
+                    TextAlign::Left,
+                    false,
+                    ThemeTokens::text_primary(),
+                );
+            }
+        }
+        return;
+    }
+
+    if compact_kind == CompactKind::Lyrics {
+        if let Some((r, g, b)) = rt.album_dominant_rgb {
+            canvas.draw_bottom_ambient_glow(x0, y0, pill_w, pill_h, r, g, b, 0.36);
+        }
+        canvas.draw_fluent_icon(
+            icons::LYRICS_FILLED,
+            x0 + 16.0,
+            y0,
+            16.0,
+            pill_h,
+            11.0,
+            rgba(255, 255, 255, 0.72),
+        );
+        let line = rt.active_lyric_text().unwrap_or_else(|| {
+            match rt.lyrics_state {
+                services::LyricsState::Loading => "Loading lyrics...",
+                services::LyricsState::NotFound => "Lyrics not available",
+                _ => rt.track_title.as_str(),
+            }
+        });
         canvas.draw_text(
-            msg,
-            px + 14.0,
-            py,
-            pw - 18.0,
-            20.0,
-            ThemeTokens::FONT_XS + 0.5,
+            line,
+            x0 + 36.0,
+            y0,
+            (pill_w - 54.0).max(80.0),
+            pill_h,
+            ThemeTokens::FONT_SM,
             FontWeight::SemiBold,
-            TextAlign::Left,
+            TextAlign::Center,
             false,
-            ThemeTokens::text_primary(),
+            rgba(248, 250, 252, 0.96),
         );
         return;
     }
 
-    // Left: status ring in Idle state (matching Nusa), or equalizer/mascot/track in Media state
-    let mut left_offset = 14.0;
-    if compact_kind == CompactKind::Idle && s.status_ring_mode != "None" {
-        draw_status_ring(canvas, state, x0 + 16.0, y0 + pill_h * 0.5);
-        left_offset = 28.0;
-    } else if compact_kind == CompactKind::Media {
-        left_offset = if s.mascot_type != "None" {
-            draw_mascot(canvas, &s.mascot_type, x0 + 40.0, y0 + pill_h * 0.5);
-            54.0
-        } else {
-            32.0
-        };
-        canvas.draw_text(
-            &rt.track_title,
-            x0 + left_offset,
-            y0,
-            (pill_w - left_offset - 62.0).max(40.0),
-            pill_h,
-            ThemeTokens::FONT_SM,
-            FontWeight::SemiBold,
-            TextAlign::Left,
-            false,
-            rgba(241, 245, 249, 0.94),
-        );
+    if compact_kind == CompactKind::Minimal {
+        if s.status_ring_mode != "None" {
+            draw_status_ring(canvas, state, x0 + pill_w - 22.0, y0 + pill_h * 0.5);
+        }
+        return;
     }
-    let _ = left_offset;
 
-    // Right side: Clock (Closed/Media), plus optional status ring in Media mode
-    let mut rx = x0 + pill_w - 12.0;
-    if s.show_date_time && compact_kind != CompactKind::Minimal {
+    // Idle & Media compact pills
+    if s.status_ring_mode != "None" {
+        draw_status_ring(canvas, state, x0 + 22.0, y0 + pill_h * 0.5);
+    }
+    if s.mascot_type != "None" {
+        draw_mascot(canvas, &s.mascot_type, x0 + 40.0, y0 + pill_h * 0.5);
+    }
+
+    if s.show_date_time {
         let clock = LocalDateTime::now().format_hhmm();
-        rx -= 38.0;
-        canvas.draw_text(
-            &clock,
-            rx,
-            y0,
-            38.0,
-            pill_h,
-            ThemeTokens::FONT_SM,
-            FontWeight::SemiBold,
-            TextAlign::Right,
-            false,
-            rgba(241, 245, 249, 1.0),
-        );
-        rx -= 8.0;
-    }
-
-    if compact_kind == CompactKind::Media && s.status_ring_mode != "None" {
-        rx -= 14.0;
-        draw_status_ring(canvas, state, rx + 7.0, y0 + pill_h * 0.5);
+        if compact_kind == CompactKind::Media {
+            canvas.draw_text(
+                &clock,
+                x0 + 38.0,
+                y0,
+                (pill_w - 86.0).max(52.0),
+                pill_h,
+                ThemeTokens::FONT_SM + 0.5,
+                FontWeight::Bold,
+                TextAlign::Center,
+                false,
+                rgba(248, 250, 252, 1.0),
+            );
+        } else {
+            canvas.draw_text(
+                &clock,
+                x0 + pill_w - 60.0,
+                y0,
+                44.0,
+                pill_h,
+                ThemeTokens::FONT_SM + 0.5,
+                FontWeight::Bold,
+                TextAlign::Right,
+                false,
+                rgba(248, 250, 252, 1.0),
+            );
+        }
     }
 }
 
-/// Draws the cached Expanded Notch page surface centered at horizontal offset `ox`.
 pub fn draw_expanded_surface_at(
     canvas: &D2dCanvas<'_>,
     state: &AppState,
@@ -112,22 +240,12 @@ pub fn draw_expanded_surface_at(
     let mut hits = Vec::new();
     let s = &state.settings;
     let bar_h = 30.0;
+    let lyrics_split = page_id == "Music" && rt.show_lyrics_inline && s.show_lyrics;
 
-    // Ambient album color glow from bottom-left (matching Nusa Music view)
     if page_id == "Music" {
         if let Some((r, g, b)) = rt.album_dominant_rgb {
-            canvas.fill_radial_glow_rect(
-                ox + surf_w * 0.30,
-                surf_h + 10.0,
-                surf_w * 0.56,
-                surf_h * 0.72,
-                rgba(r, g, b, 0.34),
-                rgba(r, g, b, 0.0),
-                ox,
-                0.0,
-                surf_w,
-                surf_h,
-            );
+            let glow_alpha = if lyrics_split { 0.44 } else { 0.24 };
+            canvas.draw_bottom_ambient_glow(ox, 0.0, surf_w, surf_h, r, g, b, glow_alpha);
         }
     }
 
@@ -136,7 +254,7 @@ pub fn draw_expanded_surface_at(
             ox + 1.0,
             1.0,
             surf_w - 2.0,
-            30.0,
+            28.0,
             20.0,
             rgba(255, 255, 255, 0.06),
             rgba(255, 255, 255, 0.0),
@@ -144,103 +262,144 @@ pub fn draw_expanded_surface_at(
         );
     }
 
-    // Top-left: optional static eq (offscreen screenshot) + mascot
-    let mut lx = ox + 18.0;
-    if draw_static_eq {
-        draw_static_equalizer(canvas, lx, bar_h * 0.5, rt.is_playing);
-        lx += 18.0;
-    }
-    if s.mascot_type != "None" {
-        draw_mascot(canvas, &s.mascot_type, lx + 8.0, bar_h * 0.5);
-    }
-
-    // Centered Nusa header: Status Ring + "Tue 1 Dec 2026" + "23:16"
-    if s.show_date_time {
-        let now = LocalDateTime::now();
-        let hdr = format!("{}  {}", now.format_notch_date(), now.format_hhmm());
-        let text_w = (hdr.len() as f32 * 6.2).max(110.0);
-        let ring_w = if s.status_ring_mode != "None" { 18.0 } else { 0.0 };
-        let total_w = ring_w + text_w;
-        let hx = ox + (surf_w - total_w) * 0.5;
-        if ring_w > 0.0 {
-            draw_status_ring(canvas, state, hx + 6.0, bar_h * 0.5);
+    if !lyrics_split {
+        let mut lx = ox + 18.0;
+        if page_id == "Todo" {
+            let w_todo = canvas.measure_text_width("Todo", ThemeTokens::FONT_SM + 0.5, FontWeight::Bold);
+            canvas.draw_text(
+                "Todo",
+                lx,
+                0.0,
+                w_todo + 2.0,
+                bar_h,
+                ThemeTokens::FONT_SM + 0.5,
+                FontWeight::Bold,
+                TextAlign::Left,
+                false,
+                ThemeTokens::text_primary(),
+            );
+            canvas.draw_text(
+                "List",
+                lx + w_todo + 1.0,
+                0.0,
+                40.0,
+                bar_h,
+                ThemeTokens::FONT_SM + 0.5,
+                FontWeight::Bold,
+                TextAlign::Left,
+                false,
+                ThemeTokens::accent_green(),
+            );
+            lx += w_todo + 36.0;
+        } else if page_id == "Shelf" {
+            canvas.draw_text(
+                "Shelf",
+                lx,
+                0.0,
+                72.0,
+                bar_h,
+                ThemeTokens::FONT_SM + 0.5,
+                FontWeight::Bold,
+                TextAlign::Left,
+                false,
+                ThemeTokens::text_primary(),
+            );
+            lx += 52.0;
+        } else if page_id != "Music" {
+            let lbl = if page_id == "Tools" {
+                "Ask Intip"
+            } else {
+                crate::model::page_meta(page_id).title
+            };
+            canvas.draw_text(
+                lbl,
+                lx,
+                0.0,
+                96.0,
+                bar_h,
+                ThemeTokens::FONT_SM + 0.5,
+                FontWeight::SemiBold,
+                TextAlign::Left,
+                false,
+                ThemeTokens::text_secondary(),
+            );
+            lx += 76.0;
         }
-        canvas.draw_text(
-            &hdr,
-            hx + ring_w,
-            0.0,
-            text_w,
-            bar_h,
-            ThemeTokens::FONT_SM,
-            FontWeight::SemiBold,
-            TextAlign::Left,
-            false,
-            rgba(241, 245, 249, 0.94),
-        );
-    } else if page_id != "Music" {
-        canvas.draw_text(
-            crate::model::page_meta(page_id).title,
-            ox + 18.0,
-            0.0,
-            120.0,
-            bar_h,
-            ThemeTokens::FONT_SM,
-            FontWeight::SemiBold,
-            TextAlign::Left,
-            false,
-            ThemeTokens::text_secondary(),
-        );
+
+        if s.mascot_type != "None" {
+            draw_mascot(canvas, &s.mascot_type, lx + 6.0, bar_h * 0.5);
+        }
+
+        // Centered header: status ring + regular date + bold time
+        if s.show_date_time {
+            let now = LocalDateTime::now();
+            let date_str = now.format_notch_date();
+            let time_str = now.format_hhmm();
+            let date_w = canvas.measure_text_width(&date_str, ThemeTokens::FONT_SM, FontWeight::Normal);
+            let time_w = canvas.measure_text_width(&time_str, ThemeTokens::FONT_SM, FontWeight::Bold);
+            let ring_w = if s.status_ring_mode != "None" { 18.0 } else { 0.0 };
+            let total_w = ring_w + date_w + 6.0 + time_w;
+            let hx = ox + (surf_w - total_w) * 0.5;
+            if ring_w > 0.0 {
+                draw_status_ring(canvas, state, hx + 6.0, bar_h * 0.5);
+            }
+            canvas.draw_text(
+                &date_str,
+                hx + ring_w,
+                0.0,
+                date_w + 4.0,
+                bar_h,
+                ThemeTokens::FONT_SM,
+                FontWeight::Normal,
+                TextAlign::Left,
+                false,
+                rgba(241, 245, 249, 0.88),
+            );
+            canvas.draw_text(
+                &time_str,
+                hx + ring_w + date_w + 6.0,
+                0.0,
+                time_w + 4.0,
+                bar_h,
+                ThemeTokens::FONT_SM,
+                FontWeight::Bold,
+                TextAlign::Left,
+                false,
+                rgba(255, 255, 255, 1.0),
+            );
+        }
+
+        if draw_static_eq && page_id != "Music" && page_id != "Shelf" && rt.is_playing {
+            draw_static_equalizer(canvas, ox + surf_w - 34.0, bar_h * 0.5, true);
+        }
+
+        if rt.pomo_running && page_id != "Pomodoro" {
+            let px = ox + surf_w - 86.0;
+            let txt = format!("{:02}:{:02}", rt.pomo_remaining_sec / 60, rt.pomo_remaining_sec % 60);
+            canvas.fill_rounded_rect(px, 6.0, 44.0, 18.0, 9.0, rgba(52, 211, 153, 0.18));
+            canvas.draw_text(
+                &txt,
+                px,
+                6.0,
+                44.0,
+                18.0,
+                ThemeTokens::FONT_XS,
+                FontWeight::SemiBold,
+                TextAlign::Center,
+                false,
+                rgba(110, 231, 183, 1.0),
+            );
+        }
     }
 
-    // Compact Top-right utilities: Pin & Smart OCR (Pomodoro badge if active)
-    let mut rx = ox + surf_w - 14.0;
-    rx -= 20.0;
-    let phov = hit_hover(rt, rx, 4.0, 20.0, 22.0);
-    if phov {
-        canvas.fill_circle(rx + 10.0, bar_h * 0.5, 10.0, rgba(255, 255, 255, 0.12));
-    }
-    canvas.draw_fluent_icon(
-        if rt.is_pinned { icons::PINNED } else { icons::PIN },
-        rx,
-        4.0,
-        20.0,
-        22.0,
-        10.0,
-        if rt.is_pinned { ThemeTokens::accent_green() } else { ThemeTokens::text_muted() },
-    );
-    hits.push(HitRegion { x: rx, y: 3.0, w: 20.0, h: 24.0, action: NotchAction::TogglePin });
-
-    rx -= 22.0;
-    let ohov = hit_hover(rt, rx, 4.0, 20.0, 22.0);
-    if ohov {
-        canvas.fill_circle(rx + 10.0, bar_h * 0.5, 10.0, rgba(255, 255, 255, 0.12));
-    }
-    canvas.draw_fluent_icon(
-        icons::OCR,
-        rx,
-        4.0,
-        20.0,
-        22.0,
-        10.5,
-        if ohov { ThemeTokens::text_primary() } else { ThemeTokens::text_muted() },
-    );
-    hits.push(HitRegion { x: rx, y: 3.0, w: 20.0, h: 24.0, action: NotchAction::LaunchOcr });
-
-    if rt.pomo_running {
-        rx -= 48.0;
-        let txt = format!("{:02}:{:02}", rt.pomo_remaining_sec / 60, rt.pomo_remaining_sec % 60);
-        canvas.fill_rounded_rect(rx, 6.0, 44.0, 18.0, 9.0, rgba(52, 211, 153, 0.18));
-        canvas.draw_text(&txt, rx, 6.0, 44.0, 18.0, ThemeTokens::FONT_XS, FontWeight::SemiBold, TextAlign::Center, false, rgba(110, 231, 183, 1.0));
-    }
-
-    hits.push(HitRegion { x: ox, y: 0.0, w: (rx - ox).max(80.0), h: bar_h, action: NotchAction::ToggleExpand });
-
-    // Page stage
+    // Active page stage
     let stage_x = ox + 18.0;
-    let stage_y = bar_h + 2.0;
     let stage_w = surf_w - 36.0;
-    let dots_h = 24.0;
-    let stage_h = (surf_h - bar_h - dots_h - 6.0).max(80.0);
+    let (stage_y, dots_h, stage_h) = if lyrics_split {
+        (10.0, 22.0, (surf_h - 24.0).max(120.0))
+    } else {
+        (bar_h + 2.0, 24.0, (surf_h - bar_h - 28.0).max(80.0))
+    };
 
     match page_id {
         "Music" => pages::music::draw(canvas, state, rt, stage_x, stage_y, stage_w, stage_h, &mut hits),
@@ -256,8 +415,44 @@ pub fn draw_expanded_surface_at(
         _ => pages::music::draw(canvas, state, rt, stage_x, stage_y, stage_w, stage_h, &mut hits),
     }
 
+    // Left / right edge navigation chevrons
+    let pages = &s.enabled_pages;
+    if pages.len() > 1 && !lyrics_split {
+        let cur_idx = pages.iter().position(|p| p.eq_ignore_ascii_case(page_id)).unwrap_or(0);
+        let cy = surf_h * 0.5 - 12.0;
+        let l_col = if cur_idx > 0 {
+            if hit_hover(rt, ox + 2.0, cy, 14.0, 24.0) {
+                rgba(255, 255, 255, 0.85)
+            } else {
+                rgba(255, 255, 255, 0.34)
+            }
+        } else {
+            rgba(255, 255, 255, 0.14)
+        };
+        canvas.draw_fluent_icon(icons::CHEVRON_LEFT, ox + 2.0, cy, 14.0, 24.0, 9.0, l_col);
+        if cur_idx > 0 {
+            hits.push(HitRegion { x: ox + 2.0, y: cy, w: 14.0, h: 24.0, action: NotchAction::PrevPage });
+        }
+
+        let r_col = if cur_idx + 1 < pages.len() {
+            if hit_hover(rt, ox + surf_w - 16.0, cy, 14.0, 24.0) {
+                rgba(255, 255, 255, 0.85)
+            } else {
+                rgba(255, 255, 255, 0.34)
+            }
+        } else {
+            rgba(255, 255, 255, 0.14)
+        };
+        canvas.draw_fluent_icon(icons::CHEVRON_RIGHT, ox + surf_w - 16.0, cy, 14.0, 24.0, 9.0, r_col);
+        if cur_idx + 1 < pages.len() {
+            hits.push(HitRegion { x: ox + surf_w - 16.0, y: cy, w: 14.0, h: 24.0, action: NotchAction::NextPage });
+        }
+    }
+
     let dots_y = surf_h - dots_h - 4.0;
-    draw_page_dots(canvas, state, rt, page_id, ox, dots_y, surf_w, dots_h, &mut hits);
+    if !lyrics_split || rt.dots_hover_t > 0.02 {
+        draw_page_dots(canvas, state, rt, page_id, ox, dots_y, surf_w, dots_h, &mut hits);
+    }
 
     hits
 }
@@ -274,7 +469,7 @@ pub fn draw_expanded_surface(
     draw_expanded_surface_at(canvas, state, rt, page_id, 0.0, surf_w, surf_h, draw_static_eq)
 }
 
-/// Offscreen composite for `--screenshot <png> --state <minimal|closed|media|expanded|lyrics> [--style classic|floating]`.
+/// Offscreen composite for `--screenshot <png> --state ... [--style classic|floating]`.
 pub fn draw_offscreen_state(
     canvas: &D2dCanvas<'_>,
     state: &AppState,
@@ -323,7 +518,7 @@ pub fn draw_offscreen_state(
             let _ = draw_expanded_surface(canvas, state, rt, &rt.active_page, geom.w, geom.h, true);
         } else {
             unsafe {
-                let offset_x = sx - (340.0 - geom.w) * 0.5;
+                let offset_x = sx - (COMPACT_SURF_W - geom.w) * 0.5;
                 let tx = windows::Foundation::Numerics::Matrix3x2::translation(offset_x, sy);
                 canvas.ctx.SetTransform(&tx);
             }
@@ -333,7 +528,7 @@ pub fn draw_offscreen_state(
                     let tx = windows::Foundation::Numerics::Matrix3x2::translation(sx, sy);
                     canvas.ctx.SetTransform(&tx);
                 }
-                draw_static_equalizer(canvas, 14.0, geom.h * 0.5, rt.is_playing);
+                draw_static_equalizer(canvas, geom.w - 32.0, geom.h * 0.5, rt.is_playing);
             }
         }
         unsafe {
@@ -357,9 +552,14 @@ fn draw_page_dots(
     if pages.is_empty() {
         return;
     }
-    let show_icons = rt.dots_hovered && state.settings.show_page_icons_on_hover;
+    let ht = if state.settings.show_page_icons_on_hover {
+        rt.dots_hover_t.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
 
-    if show_icons {
+    if ht > 0.25 {
+        let alpha = ((ht - 0.25) / 0.75).clamp(0.0, 1.0);
         let btn_w = 24.0;
         let gap = 3.0;
         let div_w = 8.0;
@@ -369,8 +569,8 @@ fn draw_page_dots(
         let cap_y = y + 1.0;
         let cap_h = 22.0;
 
-        canvas.fill_rounded_rect(cap_x, cap_y, total_w, cap_h, 11.0, rgba(255, 255, 255, 0.09));
-        canvas.draw_rounded_rect(cap_x, cap_y, total_w, cap_h, 11.0, 1.0, rgba(255, 255, 255, 0.12));
+        canvas.fill_rounded_rect(cap_x, cap_y, total_w, cap_h, 11.0, rgba(255, 255, 255, 0.09 * alpha));
+        canvas.draw_rounded_rect(cap_x, cap_y, total_w, cap_h, 11.0, 1.0, rgba(255, 255, 255, 0.12 * alpha));
 
         let mut cx = cap_x + 5.0;
         for id in pages {
@@ -383,14 +583,15 @@ fn draw_page_dots(
                     btn_w,
                     cap_h - 4.0,
                     8.0,
-                    rgba(255, 255, 255, if active { 0.14 } else { 0.08 }),
+                    rgba(255, 255, 255, (if active { 0.14 } else { 0.08 }) * alpha),
                 );
             }
-            let col = if active {
+            let mut col = if active {
                 icons::page_accent_color(id)
             } else {
                 ThemeTokens::text_secondary()
             };
+            col.a *= alpha;
             canvas.draw_fluent_icon(icons::page_icon_glyph(id), cx, cap_y, btn_w, cap_h, 11.0, col);
             hits.push(HitRegion {
                 x: cx,
@@ -402,30 +603,23 @@ fn draw_page_dots(
             cx += btn_w + gap;
         }
 
-        // Hairline divider before Settings gear
         canvas.draw_line(
             cx + 2.0,
             cap_y + 5.0,
             cx + 2.0,
             cap_y + cap_h - 5.0,
             1.0,
-            rgba(255, 255, 255, 0.14),
+            rgba(255, 255, 255, 0.14 * alpha),
         );
         cx += div_w;
 
         let ghov = hit_hover(rt, cx, y, gear_w, h);
         if ghov {
-            canvas.fill_rounded_rect(cx, cap_y + 2.0, gear_w, cap_h - 4.0, 8.0, rgba(255, 255, 255, 0.10));
+            canvas.fill_rounded_rect(cx, cap_y + 2.0, gear_w, cap_h - 4.0, 8.0, rgba(255, 255, 255, 0.10 * alpha));
         }
-        canvas.draw_fluent_icon(
-            icons::SETTINGS,
-            cx,
-            cap_y,
-            gear_w,
-            cap_h,
-            11.0,
-            if ghov { ThemeTokens::text_primary() } else { ThemeTokens::text_secondary() },
-        );
+        let mut gcol = if ghov { ThemeTokens::text_primary() } else { ThemeTokens::text_secondary() };
+        gcol.a *= alpha;
+        canvas.draw_fluent_icon(icons::SETTINGS, cx, cap_y, gear_w, cap_h, 11.0, gcol);
         hits.push(HitRegion {
             x: cx,
             y,
@@ -434,6 +628,7 @@ fn draw_page_dots(
             action: NotchAction::OpenSettings,
         });
     } else {
+        let alpha = (1.0 - ht * 4.0).clamp(0.0, 1.0);
         let gap = ThemeTokens::DOT_GAP;
         let mut total_w = 0.0;
         for id in pages {
@@ -446,14 +641,9 @@ fn draw_page_dots(
         for id in pages {
             let active = id.eq_ignore_ascii_case(active_page);
             let dw = if active { ThemeTokens::DOT_ACTIVE_W } else { ThemeTokens::DOT_INACTIVE_W };
-            canvas.fill_rounded_rect(
-                cx,
-                cy,
-                dw,
-                ThemeTokens::DOT_HEIGHT,
-                ThemeTokens::DOT_HEIGHT * 0.5,
-                if active { ThemeTokens::dot_active() } else { ThemeTokens::dot_inactive() },
-            );
+            let mut col = if active { ThemeTokens::dot_active() } else { ThemeTokens::dot_inactive() };
+            col.a *= alpha;
+            canvas.fill_rounded_rect(cx, cy, dw, ThemeTokens::DOT_HEIGHT, ThemeTokens::DOT_HEIGHT * 0.5, col);
             hits.push(HitRegion {
                 x: cx - 3.0,
                 y,
@@ -468,6 +658,7 @@ fn draw_page_dots(
 
 fn draw_status_ring(canvas: &D2dCanvas<'_>, state: &AppState, cx: f32, cy: f32) {
     let s = &state.settings;
+    let mut show_bolt = false;
     let (progress, color) = match s.status_ring_mode.as_str() {
         "Tasks" => {
             let total = state.todos.len().max(1) as f32;
@@ -476,6 +667,7 @@ fn draw_status_ring(canvas: &D2dCanvas<'_>, state: &AppState, cx: f32, cy: f32) 
         }
         "Battery" => {
             let (pct, charging, _) = services::get_battery_status();
+            show_bolt = charging;
             let col = if pct <= 20 {
                 ThemeTokens::accent_rose()
             } else if charging {
@@ -490,24 +682,27 @@ fn draw_status_ring(canvas: &D2dCanvas<'_>, state: &AppState, cx: f32, cy: f32) 
             ThemeTokens::accent_green(),
         ),
     };
-    canvas.draw_arc_ring(cx, cy, 5.4, 1.8, progress.max(0.08), color, rgba(255, 255, 255, 0.18));
-}
-
-fn draw_static_equalizer(canvas: &D2dCanvas<'_>, x: f32, cy: f32, playing: bool) {
-    if playing {
-        let (h1, h2, h3) = (7.0, 12.0, 6.0);
-        canvas.fill_rounded_rect(x, cy + 6.0 - h1, 2.5, h1, 1.2, rgba(226, 232, 240, 1.0));
-        canvas.fill_rounded_rect(x + 4.5, cy + 6.0 - h2, 2.5, h2, 1.2, rgba(148, 163, 184, 1.0));
-        canvas.fill_rounded_rect(x + 9.0, cy + 6.0 - h3, 2.5, h3, 1.2, rgba(226, 232, 240, 1.0));
-    } else {
-        let y = cy - 1.5;
-        canvas.fill_rounded_rect(x, y, 2.5, 3.0, 1.2, rgba(226, 232, 240, 0.92));
-        canvas.fill_rounded_rect(x + 4.5, y, 2.5, 3.0, 1.2, rgba(148, 163, 184, 0.85));
-        canvas.fill_rounded_rect(x + 9.0, y, 2.5, 3.0, 1.2, rgba(226, 232, 240, 0.92));
+    canvas.draw_arc_ring(cx, cy, 5.6, 1.8, progress.max(0.08), color, rgba(255, 255, 255, 0.18));
+    if show_bolt {
+        canvas.draw_fluent_icon(icons::LIGHTNING, cx - 4.0, cy - 4.0, 8.0, 8.0, 5.5, color);
     }
 }
 
-#[allow(dead_code)]
-fn _unused_color_ref() -> D2D1_COLOR_F {
-    ThemeTokens::text_primary()
+fn draw_static_equalizer(canvas: &D2dCanvas<'_>, x: f32, cy: f32, playing: bool) {
+    let heights = if playing {
+        [5.5_f32, 10.5, 13.0, 9.5, 5.0]
+    } else {
+        [3.4_f32, 5.0, 6.5, 4.8, 3.4]
+    };
+    for (i, h) in heights.iter().enumerate() {
+        let bx = x + (i as f32) * 3.6;
+        canvas.fill_rounded_rect(
+            bx,
+            cy - h * 0.5,
+            2.1,
+            *h,
+            1.0,
+            rgba(241, 245, 249, if playing { 0.94 } else { 0.72 }),
+        );
+    }
 }

@@ -50,7 +50,10 @@ pub mod mechanics {
     pub const MINIMAL_PILL_W: f32 = 150.0;
     pub const MINIMAL_PILL_H: f32 = 30.0;
     pub const CLOSED_PILL_W: f32 = 160.0;
-    pub const ACTIVE_PILL_W: f32 = 260.0;
+    pub const COMPACT_MEDIA_W: f32 = 204.0;
+    pub const COMPACT_LYRICS_W: f32 = 360.0;
+    pub const COMPACT_LYRICS_MAX_W: f32 = 420.0;
+    pub const ACTIVE_PILL_W: f32 = 204.0;
     pub const CLOSED_PILL_H: f32 = 34.0;
     pub const EXPANDED_STD_W: f32 = 400.0;
     pub const EXPANDED_STD_H: f32 = 180.0;
@@ -95,7 +98,11 @@ pub struct AppSettings {
 
     // Music & Lyrics
     pub show_lyrics: bool,
+    pub lyrics_inline_enabled: bool,
     pub lyrics_lead_sec: f32,
+
+    // Ask Intip
+    pub gemini_api_key: String,
 
     // Widgets
     pub left_widget: String,
@@ -115,10 +122,15 @@ pub struct AppSettings {
     pub water_date: String,
     pub water_reminder_min: u32,
     pub water_reminder_enabled: bool,
+    pub water_active_from_hour: u8,
+    pub water_active_until_hour: u8,
 
     // To-Do & Calendar
     pub todo_snooze_min: u32,
+    pub todo_notify_start: bool,
+    pub todo_notify_end: bool,
     pub calendar_week_monday: bool,
+    pub calendar_default_week: bool,
     pub calendar_ics_url: String,
 
     // Prayer
@@ -137,9 +149,16 @@ pub struct AppSettings {
     pub remember_clipboard: bool,
 
     // HUD & Notifications
+    pub show_notifications: bool,
     pub show_hud_pills: bool,
     pub show_message_preview: bool,
+    pub hud_volume: bool,
+    pub hud_brightness: bool,
     pub hud_caps_lock: bool,
+    pub hud_input_lang: bool,
+    pub popup_battery: bool,
+    pub popup_wifi: bool,
+    pub popup_bluetooth: bool,
 }
 
 impl Default for AppSettings {
@@ -151,7 +170,7 @@ impl Default for AppSettings {
         Self {
             start_with_windows: false,
             notch_style: "Classic".into(),
-            size_scale: "100%".into(),
+            size_scale: "Auto".into(),
             minimal_notch: false,
             mascot_type: "None".into(),
             show_date_time: true,
@@ -168,7 +187,9 @@ impl Default for AppSettings {
             animation_speed: "Normal".into(),
             motion_blur: false,
             show_lyrics: true,
+            lyrics_inline_enabled: false,
             lyrics_lead_sec: 0.0,
+            gemini_api_key: String::new(),
             left_widget: "Weather".into(),
             right_widget: "Focus today".into(),
             world_clock_city1: "Tokyo".into(),
@@ -184,8 +205,13 @@ impl Default for AppSettings {
             water_date: today,
             water_reminder_min: 45,
             water_reminder_enabled: true,
+            water_active_from_hour: 8,
+            water_active_until_hour: 21,
             todo_snooze_min: 10,
+            todo_notify_start: true,
+            todo_notify_end: true,
             calendar_week_monday: false,
+            calendar_default_week: false,
             calendar_ics_url: String::new(),
             use_auto_location: false,
             prayer_city: "Jakarta".into(),
@@ -198,17 +224,40 @@ impl Default for AppSettings {
             start_with_empty_shelf: false,
             max_clipboard_items: 50,
             remember_clipboard: true,
+            show_notifications: true,
             show_hud_pills: true,
             show_message_preview: false,
+            hud_volume: true,
+            hud_brightness: true,
             hud_caps_lock: true,
+            hud_input_lang: true,
+            popup_battery: true,
+            popup_wifi: true,
+            popup_bluetooth: true,
         }
     }
 }
 
 impl AppSettings {
+    pub fn scale_multiplier_for_monitor(&self, mon_w_px: i32, dpi_scale: f32) -> f32 {
+        match self.size_scale.as_str() {
+            "Auto" => {
+                if mon_w_px >= 1920 && dpi_scale <= 1.05 {
+                    1.15
+                } else {
+                    1.0
+                }
+            }
+            "115%" => 1.15,
+            "130%" => 1.30,
+            "150%" => 1.50,
+            _ => 1.0,
+        }
+    }
+
     pub fn scale_multiplier(&self) -> f32 {
         match self.size_scale.as_str() {
-            "115%" => 1.15,
+            "Auto" | "115%" => 1.15,
             "130%" => 1.30,
             "150%" => 1.50,
             _ => 1.0,
@@ -256,7 +305,9 @@ impl AppSettings {
             ("animation_speed".into(), JsonValue::Str(self.animation_speed.clone())),
             ("motion_blur".into(), JsonValue::Bool(self.motion_blur)),
             ("show_lyrics".into(), JsonValue::Bool(self.show_lyrics)),
+            ("lyrics_inline_enabled".into(), JsonValue::Bool(self.lyrics_inline_enabled)),
             ("lyrics_lead_sec".into(), JsonValue::Number(self.lyrics_lead_sec as f64)),
+            ("gemini_api_key".into(), JsonValue::Str(self.gemini_api_key.clone())),
             ("left_widget".into(), JsonValue::Str(self.left_widget.clone())),
             ("right_widget".into(), JsonValue::Str(self.right_widget.clone())),
             ("world_clock_city1".into(), JsonValue::Str(self.world_clock_city1.clone())),
@@ -272,8 +323,13 @@ impl AppSettings {
             ("water_date".into(), JsonValue::Str(self.water_date.clone())),
             ("water_reminder_min".into(), JsonValue::Number(self.water_reminder_min as f64)),
             ("water_reminder_enabled".into(), JsonValue::Bool(self.water_reminder_enabled)),
+            ("water_active_from_hour".into(), JsonValue::Number(self.water_active_from_hour as f64)),
+            ("water_active_until_hour".into(), JsonValue::Number(self.water_active_until_hour as f64)),
             ("todo_snooze_min".into(), JsonValue::Number(self.todo_snooze_min as f64)),
+            ("todo_notify_start".into(), JsonValue::Bool(self.todo_notify_start)),
+            ("todo_notify_end".into(), JsonValue::Bool(self.todo_notify_end)),
             ("calendar_week_monday".into(), JsonValue::Bool(self.calendar_week_monday)),
+            ("calendar_default_week".into(), JsonValue::Bool(self.calendar_default_week)),
             ("calendar_ics_url".into(), JsonValue::Str(self.calendar_ics_url.clone())),
             ("use_auto_location".into(), JsonValue::Bool(self.use_auto_location)),
             ("prayer_city".into(), JsonValue::Str(self.prayer_city.clone())),
@@ -286,9 +342,16 @@ impl AppSettings {
             ("start_with_empty_shelf".into(), JsonValue::Bool(self.start_with_empty_shelf)),
             ("max_clipboard_items".into(), JsonValue::Number(self.max_clipboard_items as f64)),
             ("remember_clipboard".into(), JsonValue::Bool(self.remember_clipboard)),
+            ("show_notifications".into(), JsonValue::Bool(self.show_notifications)),
             ("show_hud_pills".into(), JsonValue::Bool(self.show_hud_pills)),
             ("show_message_preview".into(), JsonValue::Bool(self.show_message_preview)),
+            ("hud_volume".into(), JsonValue::Bool(self.hud_volume)),
+            ("hud_brightness".into(), JsonValue::Bool(self.hud_brightness)),
             ("hud_caps_lock".into(), JsonValue::Bool(self.hud_caps_lock)),
+            ("hud_input_lang".into(), JsonValue::Bool(self.hud_input_lang)),
+            ("popup_battery".into(), JsonValue::Bool(self.popup_battery)),
+            ("popup_wifi".into(), JsonValue::Bool(self.popup_wifi)),
+            ("popup_bluetooth".into(), JsonValue::Bool(self.popup_bluetooth)),
         ])
     }
 
@@ -316,7 +379,9 @@ impl AppSettings {
         if let Some(v) = j.get("animation_speed").and_then(|x| x.as_str()) { s.animation_speed = v.into(); }
         if let Some(v) = j.get("motion_blur").and_then(|x| x.as_bool()) { s.motion_blur = v; }
         if let Some(v) = j.get("show_lyrics").and_then(|x| x.as_bool()) { s.show_lyrics = v; }
+        if let Some(v) = j.get("lyrics_inline_enabled").and_then(|x| x.as_bool()) { s.lyrics_inline_enabled = v; }
         if let Some(v) = j.get("lyrics_lead_sec").and_then(|x| x.as_f64()) { s.lyrics_lead_sec = v as f32; }
+        if let Some(v) = j.get("gemini_api_key").and_then(|x| x.as_str()) { s.gemini_api_key = v.into(); }
         if let Some(v) = j.get("left_widget").and_then(|x| x.as_str()) { s.left_widget = v.into(); }
         if let Some(v) = j.get("right_widget").and_then(|x| x.as_str()) { s.right_widget = v.into(); }
         if let Some(v) = j.get("world_clock_city1").and_then(|x| x.as_str()) { s.world_clock_city1 = v.into(); }
@@ -332,8 +397,13 @@ impl AppSettings {
         if let Some(v) = j.get("water_date").and_then(|x| x.as_str()) { s.water_date = v.into(); }
         if let Some(v) = j.get("water_reminder_min").and_then(|x| x.as_u64()) { s.water_reminder_min = v as u32; }
         if let Some(v) = j.get("water_reminder_enabled").and_then(|x| x.as_bool()) { s.water_reminder_enabled = v; }
+        if let Some(v) = j.get("water_active_from_hour").and_then(|x| x.as_u64()) { s.water_active_from_hour = v.min(23) as u8; }
+        if let Some(v) = j.get("water_active_until_hour").and_then(|x| x.as_u64()) { s.water_active_until_hour = v.min(23) as u8; }
         if let Some(v) = j.get("todo_snooze_min").and_then(|x| x.as_u64()) { s.todo_snooze_min = v as u32; }
+        if let Some(v) = j.get("todo_notify_start").and_then(|x| x.as_bool()) { s.todo_notify_start = v; }
+        if let Some(v) = j.get("todo_notify_end").and_then(|x| x.as_bool()) { s.todo_notify_end = v; }
         if let Some(v) = j.get("calendar_week_monday").and_then(|x| x.as_bool()) { s.calendar_week_monday = v; }
+        if let Some(v) = j.get("calendar_default_week").and_then(|x| x.as_bool()) { s.calendar_default_week = v; }
         if let Some(v) = j.get("calendar_ics_url").and_then(|x| x.as_str()) { s.calendar_ics_url = v.into(); }
         if let Some(v) = j.get("use_auto_location").and_then(|x| x.as_bool()) { s.use_auto_location = v; }
         if let Some(v) = j.get("prayer_city").and_then(|x| x.as_str()) { s.prayer_city = v.into(); }
@@ -346,9 +416,16 @@ impl AppSettings {
         if let Some(v) = j.get("start_with_empty_shelf").and_then(|x| x.as_bool()) { s.start_with_empty_shelf = v; }
         if let Some(v) = j.get("max_clipboard_items").and_then(|x| x.as_u64()) { s.max_clipboard_items = v as usize; }
         if let Some(v) = j.get("remember_clipboard").and_then(|x| x.as_bool()) { s.remember_clipboard = v; }
+        if let Some(v) = j.get("show_notifications").and_then(|x| x.as_bool()) { s.show_notifications = v; }
         if let Some(v) = j.get("show_hud_pills").and_then(|x| x.as_bool()) { s.show_hud_pills = v; }
         if let Some(v) = j.get("show_message_preview").and_then(|x| x.as_bool()) { s.show_message_preview = v; }
+        if let Some(v) = j.get("hud_volume").and_then(|x| x.as_bool()) { s.hud_volume = v; }
+        if let Some(v) = j.get("hud_brightness").and_then(|x| x.as_bool()) { s.hud_brightness = v; }
         if let Some(v) = j.get("hud_caps_lock").and_then(|x| x.as_bool()) { s.hud_caps_lock = v; }
+        if let Some(v) = j.get("hud_input_lang").and_then(|x| x.as_bool()) { s.hud_input_lang = v; }
+        if let Some(v) = j.get("popup_battery").and_then(|x| x.as_bool()) { s.popup_battery = v; }
+        if let Some(v) = j.get("popup_wifi").and_then(|x| x.as_bool()) { s.popup_wifi = v; }
+        if let Some(v) = j.get("popup_bluetooth").and_then(|x| x.as_bool()) { s.popup_bluetooth = v; }
         s
     }
 }
@@ -407,6 +484,7 @@ pub struct TodoItem {
     pub title: String,
     pub is_done: bool,
     pub time_label: String,
+    pub is_daily: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -479,6 +557,7 @@ impl AppState {
                     ("title".into(), JsonValue::Str(t.title.clone())),
                     ("is_done".into(), JsonValue::Bool(t.is_done)),
                     ("time_label".into(), JsonValue::Str(t.time_label.clone())),
+                    ("is_daily".into(), JsonValue::Bool(t.is_daily)),
                 ])
             })
             .collect();
@@ -541,6 +620,7 @@ impl AppState {
                         title: o.get("title")?.as_str()?.to_string(),
                         is_done: o.get("is_done").and_then(|v| v.as_bool()).unwrap_or(false),
                         time_label: o.get("time_label").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        is_daily: o.get("is_daily").and_then(|v| v.as_bool()).unwrap_or(false),
                     })
                 })
                 .collect();
@@ -606,4 +686,33 @@ pub fn save_state(state: &AppState) {
     }
     let json = state.to_json().to_pretty_string();
     let _ = fs::write(p, json);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_scale_and_settings_round_trip() {
+        let mut st = AppState::default();
+        assert_eq!(st.settings.size_scale, "Auto");
+        assert_eq!(st.settings.scale_multiplier_for_monitor(1920, 1.0), 1.15);
+        assert_eq!(st.settings.scale_multiplier_for_monitor(1366, 1.0), 1.0);
+        st.settings.lyrics_inline_enabled = true;
+        st.settings.gemini_api_key = "test-key".into();
+        st.settings.hud_input_lang = false;
+        st.todos.push(TodoItem {
+            title: "Task".into(),
+            is_done: true,
+            time_label: "08:00-09:00".into(),
+            is_daily: true,
+        });
+
+        let parsed = AppState::from_json(&st.to_json());
+        assert!(parsed.settings.lyrics_inline_enabled);
+        assert_eq!(parsed.settings.gemini_api_key, "test-key");
+        assert!(!parsed.settings.hud_input_lang);
+        assert_eq!(parsed.todos.len(), 1);
+        assert!(parsed.todos[0].is_daily);
+    }
 }

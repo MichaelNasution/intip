@@ -11,24 +11,32 @@ mod settings_ui;
 mod time_util;
 mod ui;
 
-use model::{load_state, save_state, AppState, CalendarEventItem, ClipboardEntry, LyricLine, ShelfItem, TodoItem};
-use notch::geometry::{CompactKind, ExpandedKind, NotchGeom};
+use model::{
+    load_state, save_state, AppState, CalendarEventItem, ClipboardEntry, LyricLine, ShelfItem,
+    TodoItem,
+};
+use notch::geometry::{
+    compact_lyrics_geom, expanded_geom, CompactKind, ExpandedKind, NotchGeom,
+};
 use notch::state::{NotchStateMachine, HOVER_CLOSE_DELAY_MS};
 use platform::compositor::NotchCompositor;
 use platform::frame_clock::FrameClock;
-use platform::gfx::{GfxDevice, WindowSwapSurface};
+use platform::gfx::{D2dCanvas, GfxDevice, WindowSwapSurface};
 use platform::ole_dnd::{self, WM_SHELF_DRAG_ENTER, WM_SHELF_DROPPED};
 use platform::window::{
-    acquire_single_instance, apply_notch_hit_region, apply_win11_window_chrome,
+    acquire_single_instance, apply_notch_hit_region, create_borderless_settings_window,
     create_fixed_notch_window, ensure_topmost, fixed_window_dip, init_dpi_awareness,
     install_foreground_hook, is_fullscreen_active, position_fixed_window, selected_monitor,
-    set_empty_hit_region, uninstall_foreground_hook, MonitorRect,
+    set_empty_hit_region, set_notch_keyboard_focusable, uninstall_foreground_hook, MonitorRect,
 };
 use render::{
-    draw_compact_surface, draw_expanded_surface_at, draw_offscreen_state, HitRegion, NotchAction,
-    NotchRuntime,
+    draw_compact_surface, draw_expanded_surface_at, draw_offscreen_state, HitRegion, HudKind,
+    NotchAction, NotchRuntime,
 };
-use settings_ui::{apply_settings_action, render_settings_window, SettingsAction, SettingsHit};
+use settings_ui::{
+    apply_settings_action, draw_settings_canvas, render_settings_window, SettingsAction,
+    SettingsHit,
+};
 use std::cell::RefCell;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -36,6 +44,8 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use time_util::LocalDateTime;
+use ui::icons;
+use ui::theme::ThemeTokens;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener};
@@ -51,21 +61,24 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetClientRect, GetCursorPos, KillTimer, LoadCursorW, LoadIconW,
-    MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SetForegroundWindow, SetTimer, ShowWindow, TrackPopupMenu, TranslateMessage, CW_USEDEFAULT,
-    IDC_ARROW, IDI_APPLICATION, MA_NOACTIVATE, MF_SEPARATOR, MF_STRING, MSG, MWMO_INPUTAVAILABLE,
-    PM_REMOVE, QS_ALLINPUT, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP, WM_CHAR,
-    WM_CLIPBOARDUPDATE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT,
-    WM_RBUTTONUP, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_EX_NOREDIRECTIONBITMAP,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    AppendMenuW, CreatePopupMenu, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
+    GetClientRect, GetCursorPos, KillTimer, LoadCursorW, LoadIconW, MsgWaitForMultipleObjectsEx,
+    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
+    SetForegroundWindow, SetTimer, ShowWindow, TrackPopupMenu, TranslateMessage, IDC_ARROW,
+    IDI_APPLICATION, MA_NOACTIVATE, MF_SEPARATOR, MF_STRING, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE,
+    QS_ALLINPUT, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP, WM_CHAR, WM_CLIPBOARDUPDATE,
+    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_RBUTTONUP,
+    WM_SIZE, WM_TIMER, WNDCLASSEXW,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_MOUSEHWHEEL: u32 = 0x020E;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
 const WM_CAPTURECHANGED: u32 = 0x0215;
+const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+const HTCAPTION: usize = 2;
+
 const TIMER_MINUTE: usize = 1;
 const TIMER_POMO_SEC: usize = 2;
 const TIMER_COLLAPSE: usize = 3;
@@ -73,6 +86,8 @@ const TIMER_HUD_HIDE: usize = 4;
 const TIMER_MEDIA_POLL: usize = 5;
 const TIMER_LYRICS_TICK: usize = 6;
 const TIMER_TRANSLATE_DEBOUNCE: usize = 7;
+const TIMER_SCRUB_SNAP: usize = 8;
+const TIMER_NOTIF_POLL: usize = 9;
 
 const WM_TRAY: u32 = WM_APP + 10;
 const WM_OCR_DONE: u32 = WM_APP + 11;
@@ -82,12 +97,16 @@ const WM_LYRICS_UPDATED: u32 = WM_APP + 14;
 const WM_ICS_UPDATED: u32 = WM_APP + 15;
 const WM_LOCATION_UPDATED: u32 = WM_APP + 16;
 const WM_TRANSLATE_DONE: u32 = WM_APP + 17;
+const WM_NOTIF_POLLED: u32 = WM_APP + 18;
+const WM_GEMINI_DONE: u32 = WM_APP + 19;
 
 static PENDING_OCR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static PENDING_LYRICS: OnceLock<Mutex<Option<(String, String, services::LyricsState, Vec<LyricLine>)>>> = OnceLock::new();
 static PENDING_ICS: OnceLock<Mutex<Option<Vec<CalendarEventItem>>>> = OnceLock::new();
 static PENDING_LOCATION: OnceLock<Mutex<Option<(f64, f64, String)>>> = OnceLock::new();
 static PENDING_TRANSLATE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static PENDING_NOTIF: OnceLock<Mutex<Option<(String, String, String)>>> = OnceLock::new();
+static PENDING_GEMINI: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
 const HOTKEY_TOOLS: i32 = 9001;
 const HOTKEY_OCR: i32 = 9002;
@@ -110,6 +129,9 @@ struct AppCtx {
     settings_surf: Option<WindowSwapSurface>,
     settings_surf_size: (u32, u32, f32),
     settings_focus: Option<usize>,
+    settings_scroll_y: f32,
+    settings_max_scroll: f32,
+    settings_widget_right: bool,
     state: AppState,
     rt: NotchRuntime,
     sm: NotchStateMachine,
@@ -120,7 +142,13 @@ struct AppCtx {
     dragging_volume: Option<(f32, f32)>,
     dragging_scrub: Option<(f32, f32)>,
     pending_shelf_drag: Option<(usize, f32, f32)>,
+    scrub_neighbor_dir: i32,
+    scrub_has_neighbor: bool,
     last_caps: bool,
+    last_input_lang: String,
+    last_ac_charging: bool,
+    last_low_battery_warned: bool,
+    last_wifi_ok: bool,
     last_water_reminder: Instant,
     last_prayer_trigger_key: String,
     last_prayer_early_key: String,
@@ -128,6 +156,7 @@ struct AppCtx {
     page_dirty: bool,
     blur_dirty: bool,
     region_in_motion: bool,
+    keyboard_focused: bool,
     perf_log: Option<std::fs::File>,
 }
 
@@ -176,13 +205,23 @@ fn main() {
     init_dpi_awareness();
     let _ = ole_dnd::init_ole();
 
-    // ==================== DETERMINISTIC OFFSCREEN SCREENSHOT MODE ====================
-    // Renders the requested notch state cleanly via D2D + DirectWrite without stealing focus!
     if let Some(out_path) = screenshot_path {
         let mut state = load_state();
         if let Some(st) = screenshot_style {
             state.settings.notch_style = if st == "floating" { "Floating".into() } else { "Classic".into() };
         }
+        if screenshot_state == "settings-general" || screenshot_state == "settings-appearance" {
+            let tab = if screenshot_state == "settings-appearance" { 3 } else { 0 };
+            if let Ok(gfx) = GfxDevice::new() {
+                let _ = gfx.render_offscreen_png(&out_path, 720.0, 620.0, 1.0, |canvas: &D2dCanvas<'_>| {
+                    canvas.fill_rounded_rect(0.0, 0.0, 720.0, 620.0, 10.0, ThemeTokens::settings_bg());
+                    let _ = draw_settings_canvas(canvas, &state, tab, 0.0, false, None, 720.0, 620.0);
+                });
+            }
+            ole_dnd::uninit_ole();
+            std::process::exit(0);
+        }
+
         let mut rt = NotchRuntime::new(&state, true);
         let classic = state.settings.notch_style != "Floating";
         let (is_expanded, compact_kind, geom) = match screenshot_state.as_str() {
@@ -196,17 +235,37 @@ fn main() {
             }
             "media" => {
                 rt.is_playing = true;
+                rt.show_lyrics_inline = false;
                 (false, CompactKind::Media, notch::geometry::GEOM_COMPACT_MEDIA)
             }
+            "lyrics-pill" => {
+                rt.is_playing = true;
+                rt.show_lyrics_inline = true;
+                (false, CompactKind::Lyrics, notch::geometry::GEOM_COMPACT_LYRICS)
+            }
+            "shelf" => {
+                rt.active_page = "Shelf".into();
+                rt.show_lyrics_inline = false;
+                (true, CompactKind::Media, notch::geometry::GEOM_EXPANDED_STANDARD)
+            }
+            "todo" => {
+                rt.active_page = "Todo".into();
+                rt.show_lyrics_inline = false;
+                state.todos = vec![
+                    TodoItem { title: "review pull requests".into(), is_done: true, time_label: "08:10-08:45".into(), is_daily: false },
+                    TodoItem { title: "refine notch morphing".into(), is_done: true, time_label: "08:50-09:00".into(), is_daily: false },
+                ];
+                (true, CompactKind::Media, notch::geometry::GEOM_EXPANDED_STANDARD)
+            }
             "expanded" => {
+                rt.active_page = "Music".into();
                 rt.show_lyrics_inline = false;
                 (true, CompactKind::Media, notch::geometry::GEOM_EXPANDED_STANDARD)
             }
             _ => {
-                // Default "lyrics": expanded Music + synced lyrics showcase (520 x 202)
-                rt.show_lyrics_inline = true;
                 rt.active_page = "Music".into();
-                (true, CompactKind::Media, notch::geometry::GEOM_EXPANDED_LYRICS)
+                rt.show_lyrics_inline = true;
+                (true, CompactKind::Lyrics, notch::geometry::GEOM_EXPANDED_LYRICS)
             }
         };
 
@@ -224,7 +283,6 @@ fn main() {
         std::process::exit(0);
     }
 
-    // ==================== LIVE SINGLE-INSTANCE NOTCH MODE ====================
     let single_mutex = match acquire_single_instance() {
         Some(h) => h,
         None => {
@@ -241,10 +299,6 @@ fn main() {
     rt.muted = muted;
     services::refresh_weather_bg(state.settings.prayer_lat, state.settings.prayer_lon);
     services::refresh_currency_rates_bg();
-
-    let initial_compact = compute_compact_kind(&state, &rt);
-    let initial_expanded = compute_expanded_kind(&state, &rt);
-    let sm = NotchStateMachine::new(false, initial_compact, initial_expanded);
 
     let hinstance = unsafe { GetModuleHandleW(None).unwrap_or_default() };
     let notch_cls = services::to_wide_null("IntipNotchWindow");
@@ -273,11 +327,15 @@ fn main() {
         RegisterClassExW(&wc_settings);
     }
 
-    let init_size_scale = state.settings.scale_multiplier();
     let monitor = selected_monitor(state.settings.selected_display_index);
+    let approx_scale = state.settings.scale_multiplier_for_monitor(monitor.width(), 1.0);
     let (hwnd, dpi_scale, _px_w, _px_h) =
-        create_fixed_notch_window(&notch_cls, hinstance, monitor, init_size_scale, false)
+        create_fixed_notch_window(&notch_cls, hinstance, monitor, approx_scale, false)
             .expect("Failed to create fixed Intip notch window");
+    let init_size_scale = state.settings.scale_multiplier_for_monitor(monitor.width(), dpi_scale);
+    if (init_size_scale - approx_scale).abs() > 0.01 {
+        let _ = position_fixed_window(hwnd, monitor, dpi_scale, init_size_scale);
+    }
 
     MAIN_HWND.with(|h| *h.borrow_mut() = hwnd);
 
@@ -287,8 +345,12 @@ fn main() {
     let mut clock = FrameClock::new().expect("Failed to create high-resolution waitable timer");
     clock.set_monitor_refresh_hz(monitor.refresh_hz);
 
+    let initial_compact = compute_compact_kind(&state, &rt);
+    let initial_expanded = compute_expanded_kind(&state, &rt);
+    let sm = NotchStateMachine::new(false, initial_compact, initial_expanded, init_size_scale);
+
     comp.apply_backdrop_style(state.settings.frosted_glass, state.settings.glass_tint, &state.settings.theme_style);
-    comp.set_equalizer_playing(rt.is_playing, initial_compact != CompactKind::Minimal);
+    comp.set_equalizer_playing(rt.is_playing, initial_compact == CompactKind::Media);
 
     let perf_log = perf_log_path.and_then(|p| {
         if let Some(parent) = p.parent() {
@@ -300,6 +362,7 @@ fn main() {
     });
 
     let ics_url_init = state.settings.calendar_ics_url.clone();
+    let (_, ac_init, _) = services::get_battery_status();
     let mut ctx = AppCtx {
         hwnd,
         settings_hwnd: HWND::default(),
@@ -312,6 +375,9 @@ fn main() {
         settings_surf: None,
         settings_surf_size: (0, 0, 1.0),
         settings_focus: None,
+        settings_scroll_y: 0.0,
+        settings_max_scroll: 0.0,
+        settings_widget_right: false,
         state,
         rt,
         sm,
@@ -322,7 +388,13 @@ fn main() {
         dragging_volume: None,
         dragging_scrub: None,
         pending_shelf_drag: None,
+        scrub_neighbor_dir: 0,
+        scrub_has_neighbor: false,
         last_caps: services::is_caps_lock_on(),
+        last_input_lang: services::get_foreground_input_lang(),
+        last_ac_charging: ac_init,
+        last_low_battery_warned: false,
+        last_wifi_ok: services::is_internet_connected(),
         last_water_reminder: Instant::now(),
         last_prayer_trigger_key: String::new(),
         last_prayer_early_key: String::new(),
@@ -330,10 +402,10 @@ fn main() {
         page_dirty: true,
         blur_dirty: true,
         region_in_motion: false,
+        keyboard_focused: false,
         perf_log,
     };
 
-    // Draw initial cached surfaces once and set exact click-through region
     sync_dirty_surfaces(&mut ctx);
     apply_compositor_frame(&mut ctx);
     update_settled_hit_region(&ctx);
@@ -349,7 +421,8 @@ fn main() {
         let _ = RegisterHotKey(hwnd, HOTKEY_OCR, MOD_CONTROL | MOD_ALT, 0x54);
         add_tray_icon(hwnd);
         schedule_minute_timer(hwnd);
-        SetTimer(hwnd, TIMER_MEDIA_POLL, 1500, None);
+        SetTimer(hwnd, TIMER_MEDIA_POLL, 1200, None);
+        SetTimer(hwnd, TIMER_NOTIF_POLL, 3200, None);
     }
     trigger_smtc_poll(hwnd);
     if !ics_url_init.is_empty() {
@@ -360,7 +433,6 @@ fn main() {
         open_settings_window();
     }
 
-    // ==================== EVENT-DRIVEN + VBLANK-ALIGNED MAIN LOOP (~0% IDLE CPU) ====================
     let mut msg = MSG::default();
     loop {
         let timer_handle: Option<HANDLE> = APP.with(|cell| {
@@ -391,43 +463,51 @@ fn main() {
             break;
         }
 
-        // Tick spring ONLY when FrameClock fired (0 ticks while idle!)
         APP.with(|cell| {
-            if let Some(ref mut ctx) = *cell.borrow_mut() {
-                if ctx.clock.running() && (timer_woke || ctx.clock.fired()) {
-                    let dt = ctx.clock.dt();
-                    let fast = ctx.state.settings.animation_speed == "Fast";
-                    let (settled, slide_finished) = ctx.sm.step(dt, fast);
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                if let Some(ref mut ctx) = *guard {
+                    if ctx.clock.running() && (timer_woke || ctx.clock.fired()) {
+                        let dt = ctx.clock.dt();
+                        let fast = ctx.state.settings.animation_speed == "Fast";
+                        let (settled, slide_finished, morph_finished) = ctx.sm.step(dt, fast);
 
-                    if slide_finished {
-                        ctx.comp.swap_pages();
-                        ctx.page_dirty = true;
-                        ctx.blur_dirty = true;
-                    }
+                        let prev_ht = ctx.rt.dots_hover_t;
+                        let next_ht = ctx.sm.dots_hover_spring.pos;
+                        if (next_ht - prev_ht).abs() > 0.01 {
+                            ctx.rt.dots_hover_t = next_ht;
+                            ctx.page_dirty = true;
+                        }
 
-                    sync_dirty_surfaces(ctx);
-                    apply_compositor_frame(ctx);
+                        if slide_finished || morph_finished {
+                            ctx.comp.swap_pages();
+                            ctx.page_dirty = true;
+                            ctx.blur_dirty = true;
+                        }
 
-                    if let Some(ref mut f) = ctx.perf_log {
-                        let g = ctx.sm.current_geom(ctx.state.settings.scale_multiplier());
-                        let _ = writeln!(
-                            f,
-                            "{:.3},{:.3},{:.5},{:.2},{:.2},{:.2}",
-                            ctx.clock.elapsed_ms(),
-                            dt * 1000.0,
-                            ctx.sm.open_spring.pos,
-                            g.w,
-                            g.h,
-                            g.radius
-                        );
-                    }
+                        sync_dirty_surfaces(ctx);
+                        apply_compositor_frame(ctx);
 
-                    if settled {
-                        ctx.clock.stop();
-                        ctx.region_in_motion = false;
-                        update_settled_hit_region(ctx);
-                    } else {
-                        ctx.clock.arm_next();
+                        if let Some(ref mut f) = ctx.perf_log {
+                            let g = ctx.sm.current_geom(ctx.size_scale);
+                            let _ = writeln!(
+                                f,
+                                "{:.3},{:.3},{:.5},{:.2},{:.2},{:.2}",
+                                ctx.clock.elapsed_ms(),
+                                dt * 1000.0,
+                                ctx.sm.open_spring.pos,
+                                g.w,
+                                g.h,
+                                g.radius
+                            );
+                        }
+
+                        if settled {
+                            ctx.clock.stop();
+                            ctx.region_in_motion = false;
+                            update_settled_hit_region(ctx);
+                        } else {
+                            ctx.clock.arm_next();
+                        }
                     }
                 }
             }
@@ -454,6 +534,8 @@ fn main() {
 fn compute_compact_kind(state: &AppState, rt: &NotchRuntime) -> CompactKind {
     if rt.hud_message.is_some() {
         CompactKind::Hud
+    } else if rt.is_playing && rt.show_lyrics_inline && state.settings.show_lyrics {
+        CompactKind::Lyrics
     } else if rt.is_playing {
         CompactKind::Media
     } else if state.settings.minimal_notch {
@@ -463,11 +545,35 @@ fn compute_compact_kind(state: &AppState, rt: &NotchRuntime) -> CompactKind {
     }
 }
 
-fn compute_expanded_kind(state: &AppState, rt: &NotchRuntime) -> ExpandedKind {
-    if rt.active_page == "Music" && rt.show_lyrics_inline && state.settings.show_lyrics {
+fn compute_expanded_kind_for(state: &AppState, rt: &NotchRuntime, page_id: &str) -> ExpandedKind {
+    if page_id == "Music" && rt.show_lyrics_inline && state.settings.show_lyrics {
         ExpandedKind::Lyrics
     } else {
         ExpandedKind::Standard
+    }
+}
+
+fn compute_expanded_kind(state: &AppState, rt: &NotchRuntime) -> ExpandedKind {
+    compute_expanded_kind_for(state, rt, &rt.active_page)
+}
+
+fn compact_lyrics_geom_for_rt(rt: &NotchRuntime) -> Option<NotchGeom> {
+    let txt = rt.active_lyric_text().unwrap_or(rt.track_title.as_str());
+    let approx_w = (txt.chars().count() as f32) * 6.4;
+    Some(compact_lyrics_geom(approx_w))
+}
+
+fn sync_compact_kind_animated(ctx: &mut AppCtx) {
+    let ck = compute_compact_kind(&ctx.state, &ctx.rt);
+    let lg = if ck == CompactKind::Lyrics {
+        compact_lyrics_geom_for_rt(&ctx.rt)
+    } else {
+        None
+    };
+    let prev = ctx.sm.compact_kind;
+    ctx.sm.set_compact_kind(ck, lg);
+    if !ctx.sm.is_expanded() && (prev != ck || ck == CompactKind::Lyrics) {
+        start_animation(ctx);
     }
 }
 
@@ -479,19 +585,18 @@ fn start_animation(ctx: &mut AppCtx) {
     ctx.clock.start();
 }
 
-/// Redraws ONLY surfaces marked dirty (never runs during idle spring ticks).
 fn sync_dirty_surfaces(ctx: &mut AppCtx) {
     let eff = ctx.comp.effective_scale();
     if ctx.compact_dirty {
         ctx.compact_dirty = false;
-        let g = notch::geometry::compact_geom(ctx.sm.compact_kind);
+        let g = ctx.sm.current_compact_geom();
         let _ = ctx.gfx.draw_to_surface(&ctx.comp.compact_surface, eff, |canvas| {
             draw_compact_surface(canvas, &ctx.state, &ctx.rt, ctx.sm.compact_kind, g.w, g.h);
         });
     }
     if ctx.page_dirty {
         ctx.page_dirty = false;
-        let exp_g = notch::geometry::expanded_geom(ctx.sm.expanded_kind);
+        let exp_g = expanded_geom(ctx.sm.expanded_kind);
         let ox = (520.0 - exp_g.w) * 0.5;
         let page_id = ctx.rt.active_page.clone();
         if let Ok(hits) = ctx.gfx.draw_to_surface(&ctx.comp.page_a_surface, eff, |canvas| {
@@ -502,7 +607,7 @@ fn sync_dirty_surfaces(ctx: &mut AppCtx) {
     }
     if ctx.blur_dirty && ctx.state.settings.motion_blur {
         ctx.blur_dirty = false;
-        let exp_g = notch::geometry::expanded_geom(ctx.sm.expanded_kind);
+        let exp_g = expanded_geom(ctx.sm.expanded_kind);
         let ox = (520.0 - exp_g.w) * 0.5;
         let page_id = ctx.rt.active_page.clone();
         let _ = ctx.gfx.draw_blurred_to_surface(
@@ -518,14 +623,30 @@ fn sync_dirty_surfaces(ctx: &mut AppCtx) {
     }
 }
 
-/// Mutates ONLY GPU compositor properties (Geometry path/clip, Size, Offset, Opacity, Scale).
 fn apply_compositor_frame(ctx: &mut AppCtx) {
-    let scale = ctx.state.settings.scale_multiplier();
-    let (win_w_dip, _) = fixed_window_dip(scale);
+    let scale = ctx.sm.scale_spring.pos;
+    let (win_w_dip, _) = fixed_window_dip(ctx.size_scale);
     let g = ctx.sm.current_geom(scale);
-    let exp_g = notch::geometry::expanded_geom(ctx.sm.expanded_kind).scaled(scale);
+    let exp_g = expanded_geom(ctx.sm.expanded_kind).scaled(scale);
     let classic = ctx.state.settings.notch_style != "Floating";
     ctx.comp.set_notch_geometry(&ctx.gfx, win_w_dip, g.w, g.h, g.radius, g.ear, classic);
+
+    let scrub_off = if ctx.sm.scrub_active {
+        Some(ctx.sm.scrub_offset)
+    } else {
+        None
+    };
+    let page_b_slide = if ctx.sm.scrub_active {
+        ctx.scrub_has_neighbor
+    } else {
+        ctx.sm.sliding_pages
+    };
+    let morph_fade_t = if ctx.sm.morph_crossfading {
+        Some(ctx.sm.morph_fade_spring.pos.clamp(0.0, 1.0))
+    } else {
+        None
+    };
+
     ctx.comp.set_transition_props(
         win_w_dip,
         classic,
@@ -534,8 +655,23 @@ fn apply_compositor_frame(ctx: &mut AppCtx) {
         ctx.sm.slide_spring.pos.clamp(0.0, 1.0),
         ctx.sm.slide_dir,
         ctx.state.settings.motion_blur,
-        ctx.sm.sliding_pages,
+        page_b_slide,
+        scrub_off,
+        morph_fade_t,
     );
+
+    let is_exp = ctx.sm.is_expanded() || ctx.sm.open_spring.pos > 0.45;
+    let show_eq = if !ctx.rt.has_media_session && !ctx.rt.is_playing {
+        false
+    } else if is_exp {
+        ctx.rt.active_page != "Music" && ctx.rt.active_page != "Shelf" && ctx.rt.is_playing
+    } else {
+        ctx.sm.compact_kind == CompactKind::Media
+    };
+    ctx.comp.set_equalizer_playing(ctx.rt.is_playing, show_eq);
+    if show_eq {
+        ctx.comp.position_equalizer(win_w_dip, g.w, g.h, classic, is_exp);
+    }
 }
 
 fn geom_window_rect_px(g: NotchGeom, classic: bool, dpi: f32, size_scale: f32) -> (i32, i32, i32, i32, i32, i32) {
@@ -558,35 +694,32 @@ fn update_settled_hit_region(ctx: &AppCtx) {
         return;
     }
     let classic = ctx.state.settings.notch_style != "Floating";
-    let scale = ctx.state.settings.scale_multiplier();
-    let g = ctx.sm.current_geom(scale);
-    let (x, y, w, h, r, ear) = geom_window_rect_px(g, classic, ctx.dpi_scale, scale);
+    let g = ctx.sm.current_geom(ctx.size_scale);
+    let (x, y, w, h, r, ear) = geom_window_rect_px(g, classic, ctx.dpi_scale, ctx.size_scale);
     let strip = classic && !ctx.sm.is_expanded();
     apply_notch_hit_region(ctx.hwnd, x, y, w, h, r, ear, classic, strip, ctx.dpi_scale);
 }
 
-/// Union bounding box of current + target geometry during animation (only 2 SetWindowRgn calls per animation!).
 fn update_union_hit_region(ctx: &AppCtx) {
     if ctx.sm.fullscreen_hidden {
         set_empty_hit_region(ctx.hwnd);
         return;
     }
     let classic = ctx.state.settings.notch_style != "Floating";
-    let scale = ctx.state.settings.scale_multiplier();
-    let a = ctx.sm.current_geom(scale);
-    let b = ctx.sm.target_geom(scale);
+    let a = ctx.sm.current_geom(ctx.size_scale);
+    let b = ctx.sm.target_geom(ctx.size_scale);
     let u = NotchGeom {
         w: a.w.max(b.w),
         h: a.h.max(b.h),
         radius: a.radius.max(b.radius),
         ear: a.ear.max(b.ear),
     };
-    let (x, y, w, h, r, ear) = geom_window_rect_px(u, classic, ctx.dpi_scale, scale);
+    let (x, y, w, h, r, ear) = geom_window_rect_px(u, classic, ctx.dpi_scale, ctx.size_scale);
     apply_notch_hit_region(ctx.hwnd, x, y, w, h, r, ear, classic, classic, ctx.dpi_scale);
 }
 
 fn window_px_to_page_dip(ctx: &AppCtx, px: f32, py: f32) -> (f32, f32) {
-    let scale = ctx.state.settings.scale_multiplier();
+    let scale = ctx.size_scale;
     let (win_w_dip, _) = fixed_window_dip(scale);
     let page_x = (win_w_dip - 520.0 * scale) * 0.5;
     let top_y = if ctx.state.settings.notch_style == "Floating" { 8.0 } else { 0.0 };
@@ -596,15 +729,14 @@ fn window_px_to_page_dip(ctx: &AppCtx, px: f32, py: f32) -> (f32, f32) {
 }
 
 fn sync_lyrics_timer(ctx: &AppCtx) {
-    let need = ctx.sm.is_expanded()
-        && ctx.rt.active_page == "Music"
+    let need = ctx.rt.is_playing
         && ctx.rt.show_lyrics_inline
         && ctx.state.settings.show_lyrics
-        && ctx.rt.is_playing
-        && ctx.rt.lyrics.len() > 1;
+        && ctx.rt.lyrics.len() > 1
+        && (ctx.rt.active_page == "Music" || !ctx.sm.is_expanded());
     unsafe {
         if need {
-            SetTimer(ctx.hwnd, TIMER_LYRICS_TICK, 500, None);
+            SetTimer(ctx.hwnd, TIMER_LYRICS_TICK, 380, None);
         } else {
             let _ = KillTimer(ctx.hwnd, TIMER_LYRICS_TICK);
         }
@@ -652,10 +784,15 @@ fn switch_page_animated(ctx: &mut AppCtx, new_page: String) {
     let dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
 
     ctx.rt.active_page = new_page.clone();
-    let new_exp = compute_expanded_kind(&ctx.state, &ctx.rt);
-    ctx.sm.morph_expanded(new_exp);
+    ctx.rt.todo_adding = false;
+    ctx.rt.todo_editing = false;
+    ctx.rt.todo_show_calendar = false;
+    ctx.scrub_neighbor_dir = 0;
 
-    let exp_g = notch::geometry::expanded_geom(new_exp);
+    let new_exp = compute_expanded_kind(&ctx.state, &ctx.rt);
+    ctx.sm.morph_expanded(new_exp, false);
+
+    let exp_g = expanded_geom(new_exp);
     let ox = (520.0 - exp_g.w) * 0.5;
     let eff = ctx.comp.effective_scale();
     if let Ok(hits) = ctx.gfx.draw_to_surface(&ctx.comp.page_b_surface, eff, |canvas| {
@@ -668,22 +805,28 @@ fn switch_page_animated(ctx: &mut AppCtx, new_page: String) {
     start_animation(ctx);
 }
 
-fn show_hud_pill(ctx: &mut AppCtx, msg: impl Into<String>) {
+fn show_hud_kind(ctx: &mut AppCtx, hud: HudKind) {
     if !ctx.state.settings.show_hud_pills {
         return;
     }
-    ctx.rt.hud_message = Some(if ctx.state.settings.show_message_preview {
+    ctx.rt.hud_message = Some(hud);
+    sync_compact_kind_animated(ctx);
+    ctx.compact_dirty = true;
+    sync_dirty_surfaces(ctx);
+    apply_compositor_frame(ctx);
+    start_animation(ctx);
+    unsafe {
+        SetTimer(ctx.hwnd, TIMER_HUD_HIDE, 2600, None);
+    }
+}
+
+fn show_hud_pill(ctx: &mut AppCtx, msg: impl Into<String>) {
+    let text = if ctx.state.settings.show_message_preview {
         msg.into()
     } else {
         "Notification".into()
-    });
-    ctx.sm.set_compact_kind(compute_compact_kind(&ctx.state, &ctx.rt));
-    ctx.compact_dirty = true;
-    sync_dirty_surfaces(ctx);
-    start_animation(ctx);
-    unsafe {
-        SetTimer(ctx.hwnd, TIMER_HUD_HIDE, 3000, None);
-    }
+    };
+    show_hud_kind(ctx, HudKind::Text(text));
 }
 
 fn schedule_minute_timer(hwnd: HWND) {
@@ -694,7 +837,9 @@ fn schedule_minute_timer(hwnd: HWND) {
     }
 }
 
-fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
+/// Returns `Some(focus_want)` if window keyboard focusability should change after borrow ends.
+fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) -> Option<bool> {
+    let mut focus_change: Option<bool> = None;
     match action {
         NotchAction::ToggleExpand => {
             if !ctx.sm.is_expanded() {
@@ -705,23 +850,19 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
                 ctx.page_dirty = true;
                 ctx.blur_dirty = true;
                 sync_dirty_surfaces(ctx);
+                sync_lyrics_timer(ctx);
                 start_animation(ctx);
             } else {
                 ctx.rt.is_pinned = false;
+                ctx.rt.todo_adding = false;
                 ctx.sm.collapse();
+                sync_compact_kind_animated(ctx);
+                sync_lyrics_timer(ctx);
                 start_animation(ctx);
-            }
-        }
-        NotchAction::TogglePin => {
-            ctx.rt.is_pinned = !ctx.rt.is_pinned;
-            ctx.sm.is_pinned = ctx.rt.is_pinned;
-            ctx.page_dirty = true;
-            if ctx.rt.is_pinned && !ctx.sm.is_expanded() {
-                let exp = compute_expanded_kind(&ctx.state, &ctx.rt);
-                ctx.sm.expand(exp);
-                start_animation(ctx);
-            } else {
-                sync_dirty_surfaces(ctx);
+                if ctx.keyboard_focused {
+                    ctx.keyboard_focused = false;
+                    focus_change = Some(false);
+                }
             }
         }
         NotchAction::OpenSettings => unsafe {
@@ -730,6 +871,8 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
         NotchAction::OpenQuickTools => {
             ctx.rt.is_pinned = true;
             ctx.sm.is_pinned = true;
+            ctx.keyboard_focused = true;
+            focus_change = Some(true);
             if ctx.sm.is_expanded() {
                 switch_page_animated(ctx, "Tools".into());
             } else {
@@ -746,7 +889,7 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
             ctx.rt.is_pinned = true;
             ctx.sm.is_pinned = true;
             ctx.rt.active_page = "Tools".into();
-            ctx.rt.tools_result = "Drag an area on screen to extract text (Esc cancels)…".into();
+            ctx.rt.tools_result = "Drag an area on screen to extract text (Esc cancels)...".into();
             ctx.sm.expand(ExpandedKind::Standard);
             ctx.page_dirty = true;
             sync_dirty_surfaces(ctx);
@@ -761,6 +904,22 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
             });
         }
         NotchAction::SelectPage(id) => switch_page_animated(ctx, id),
+        NotchAction::PrevPage => {
+            let pages = &ctx.state.settings.enabled_pages;
+            if let Some(idx) = pages.iter().position(|p| p.eq_ignore_ascii_case(&ctx.rt.active_page)) {
+                if idx > 0 {
+                    switch_page_animated(ctx, pages[idx - 1].clone());
+                }
+            }
+        }
+        NotchAction::NextPage => {
+            let pages = &ctx.state.settings.enabled_pages;
+            if let Some(idx) = pages.iter().position(|p| p.eq_ignore_ascii_case(&ctx.rt.active_page)) {
+                if idx + 1 < pages.len() {
+                    switch_page_animated(ctx, pages[idx + 1].clone());
+                }
+            }
+        }
         NotchAction::MediaPrev => {
             services::send_media_prev();
             ctx.rt.lyric_index = 0;
@@ -777,13 +936,12 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
                 ctx.rt.track_pos_sec = ctx.rt.estimated_track_pos_sec();
             }
             services::send_media_play_pause();
-            let ck = compute_compact_kind(&ctx.state, &ctx.rt);
-            ctx.sm.set_compact_kind(ck);
-            ctx.comp.set_equalizer_playing(ctx.rt.is_playing, ck != CompactKind::Minimal);
+            sync_compact_kind_animated(ctx);
             sync_lyrics_timer(ctx);
             ctx.compact_dirty = true;
             ctx.page_dirty = true;
             sync_dirty_surfaces(ctx);
+            apply_compositor_frame(ctx);
         }
         NotchAction::MediaNext => {
             services::send_media_next();
@@ -795,10 +953,26 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
         }
         NotchAction::ToggleLyrics => {
             ctx.rt.show_lyrics_inline = !ctx.rt.show_lyrics_inline;
+            ctx.state.settings.lyrics_inline_enabled = ctx.rt.show_lyrics_inline;
+            save_state(&ctx.state);
             let new_exp = compute_expanded_kind(&ctx.state, &ctx.rt);
-            ctx.sm.morph_expanded(new_exp);
-            ctx.page_dirty = true;
+            if ctx.sm.is_expanded() && ctx.sm.expanded_kind != new_exp {
+                let exp_g = expanded_geom(new_exp);
+                let ox = (520.0 - exp_g.w) * 0.5;
+                let eff = ctx.comp.effective_scale();
+                let page_id = ctx.rt.active_page.clone();
+                if let Ok(hits) = ctx.gfx.draw_to_surface(&ctx.comp.page_b_surface, eff, |canvas| {
+                    draw_expanded_surface_at(canvas, &ctx.state, &ctx.rt, &page_id, ox, exp_g.w, exp_g.h, false)
+                }) {
+                    ctx.hits = hits;
+                }
+                ctx.sm.morph_expanded(new_exp, true);
+            } else {
+                ctx.page_dirty = true;
+            }
+            ctx.compact_dirty = true;
             ctx.blur_dirty = true;
+            sync_compact_kind_animated(ctx);
             sync_dirty_surfaces(ctx);
             sync_lyrics_timer(ctx);
             start_animation(ctx);
@@ -807,6 +981,7 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
             if !ctx.rt.lyrics.is_empty() {
                 ctx.rt.lyric_index = (ctx.rt.lyric_index + 1) % ctx.rt.lyrics.len();
                 ctx.page_dirty = true;
+                ctx.compact_dirty = true;
                 sync_dirty_surfaces(ctx);
             }
         }
@@ -828,7 +1003,11 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
             ctx.rt.volume_pct = v;
             ctx.rt.muted = m;
             ctx.page_dirty = true;
-            show_hud_pill(ctx, if m { "Muted".into() } else { format!("Volume {v}%") });
+            if ctx.state.settings.hud_volume {
+                show_hud_kind(ctx, HudKind::Volume { pct: v, muted: m });
+            } else {
+                sync_dirty_surfaces(ctx);
+            }
         }
         NotchAction::VolumeSlider { bar_x, bar_w } => {
             ctx.dragging_volume = Some((bar_x, bar_w));
@@ -908,13 +1087,71 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
                 sync_dirty_surfaces(ctx);
             }
         }
+        NotchAction::TodoStartAdd | NotchAction::TodoFocusInput => {
+            ctx.rt.todo_adding = true;
+            ctx.rt.todo_editing = false;
+            ctx.rt.is_pinned = true;
+            ctx.sm.is_pinned = true;
+            ctx.keyboard_focused = true;
+            focus_change = Some(true);
+            ctx.page_dirty = true;
+            sync_dirty_surfaces(ctx);
+        }
+        NotchAction::TodoCancelAdd => {
+            ctx.rt.todo_adding = false;
+            ctx.rt.todo_draft.clear();
+            if ctx.state.settings.open_trigger == "Hover" {
+                ctx.rt.is_pinned = false;
+                ctx.sm.is_pinned = false;
+            }
+            if ctx.keyboard_focused {
+                ctx.keyboard_focused = false;
+                focus_change = Some(false);
+            }
+            ctx.page_dirty = true;
+            sync_dirty_surfaces(ctx);
+        }
+        NotchAction::TodoToggleEdit => {
+            ctx.rt.todo_editing = !ctx.rt.todo_editing;
+            ctx.rt.todo_adding = false;
+            ctx.page_dirty = true;
+            sync_dirty_surfaces(ctx);
+        }
+        NotchAction::TodoToggleDaily => {
+            ctx.rt.todo_draft_daily = !ctx.rt.todo_draft_daily;
+            ctx.page_dirty = true;
+            sync_dirty_surfaces(ctx);
+        }
+        NotchAction::TodoToggleCalendar => {
+            ctx.rt.todo_show_calendar = !ctx.rt.todo_show_calendar;
+            ctx.page_dirty = true;
+            sync_dirty_surfaces(ctx);
+        }
         NotchAction::TodoAddQuick => {
             let text = ctx.rt.todo_draft.trim().to_string();
-            let title = if text.is_empty() { format!("Quick task #{}", ctx.state.todos.len() + 1) } else { text };
+            let title = if text.is_empty() { format!("Task #{}", ctx.state.todos.len() + 1) } else { text };
             let now_lbl = LocalDateTime::now().format_hhmm();
-            ctx.state.todos.insert(0, TodoItem { title, is_done: false, time_label: now_lbl });
+            ctx.state.todos.insert(
+                0,
+                TodoItem {
+                    title,
+                    is_done: false,
+                    time_label: if ctx.rt.todo_draft_time.is_empty() { now_lbl } else { ctx.rt.todo_draft_time.clone() },
+                    is_daily: ctx.rt.todo_draft_daily,
+                },
+            );
             ctx.rt.todo_draft.clear();
+            ctx.rt.todo_adding = false;
+            if ctx.state.settings.open_trigger == "Hover" {
+                ctx.rt.is_pinned = false;
+                ctx.sm.is_pinned = false;
+            }
+            if ctx.keyboard_focused {
+                ctx.keyboard_focused = false;
+                focus_change = Some(false);
+            }
             save_state(&ctx.state);
+            ctx.compact_dirty = true;
             ctx.page_dirty = true;
             sync_dirty_surfaces(ctx);
         }
@@ -979,6 +1216,12 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
             ctx.page_dirty = true;
             sync_dirty_surfaces(ctx);
         }
+        NotchAction::ToolsFocusInput => {
+            ctx.rt.is_pinned = true;
+            ctx.sm.is_pinned = true;
+            ctx.keyboard_focused = true;
+            focus_change = Some(true);
+        }
         NotchAction::ToolsPreset(expr) => {
             ctx.rt.tools_input = expr.clone();
             ctx.rt.tools_result = services::evaluate_smart_input(&expr).unwrap_or_default();
@@ -1022,17 +1265,18 @@ fn handle_notch_action(ctx: &mut AppCtx, action: NotchAction) {
                         ctx.state.settings.calendar_ics_url = c.clone();
                         save_state(&ctx.state);
                         trigger_ics_sync(ctx.hwnd, c);
-                        show_hud_pill(ctx, "Syncing .ics calendar…");
-                        return;
+                        show_hud_pill(ctx, "Syncing .ics calendar...");
+                        return focus_change;
                     }
                 }
-                show_hud_pill(ctx, "Copy an .ics URL or path, then click Sync .ics");
+                show_hud_pill(ctx, "Copy an .ics URL first");
             } else {
                 trigger_ics_sync(ctx.hwnd, src);
-                show_hud_pill(ctx, "Syncing .ics calendar…");
+                show_hud_pill(ctx, "Syncing .ics calendar...");
             }
         }
     }
+    focus_change
 }
 
 unsafe extern "system" fn fg_event_hook(
@@ -1052,19 +1296,26 @@ unsafe extern "system" fn fg_event_hook(
 
 fn sync_display_and_refresh(ctx: &mut AppCtx) {
     let mon = selected_monitor(ctx.state.settings.selected_display_index);
-    let new_size_scale = ctx.state.settings.scale_multiplier();
+    let new_dpi = unsafe { (GetDpiForWindow(ctx.hwnd).max(96) as f32) / 96.0 };
+    let new_size_scale = ctx.state.settings.scale_multiplier_for_monitor(mon.width(), new_dpi);
     ctx.monitor = mon;
     ctx.clock.set_monitor_refresh_hz(mon.refresh_hz);
-    let _ = position_fixed_window(ctx.hwnd, mon, ctx.dpi_scale, new_size_scale);
-    let new_dpi = unsafe { (GetDpiForWindow(ctx.hwnd).max(96) as f32) / 96.0 };
+
     if (new_dpi - ctx.dpi_scale).abs() > 0.01 || (new_size_scale - ctx.size_scale).abs() > 0.005 {
+        let old_scale = ctx.size_scale;
         ctx.dpi_scale = new_dpi;
         ctx.size_scale = new_size_scale;
+        ctx.sm.set_size_scale_target(new_size_scale);
         let _ = position_fixed_window(ctx.hwnd, mon, new_dpi, new_size_scale);
         let _ = ctx.comp.update_dpi_and_scale(&ctx.gfx, new_dpi, new_size_scale);
         ctx.compact_dirty = true;
         ctx.page_dirty = true;
         ctx.blur_dirty = true;
+        if (old_scale - new_size_scale).abs() > 0.005 {
+            start_animation(ctx);
+        }
+    } else {
+        let _ = position_fixed_window(ctx.hwnd, mon, ctx.dpi_scale, new_size_scale);
     }
 }
 
@@ -1073,10 +1324,12 @@ fn check_water_and_prayer_reminders(ctx: &mut AppCtx) {
     let date_key = now.format_iso_date();
     let now_min = now.minutes_of_day();
 
-    // 1) Water hydration reminder
     if ctx.state.settings.water_reminder_enabled && ctx.state.settings.water_reminder_min > 0 {
+        let in_window = (now.hour as u8) >= ctx.state.settings.water_active_from_hour
+            && (now.hour as u8) <= ctx.state.settings.water_active_until_hour;
         let interval_sec = ctx.state.settings.water_reminder_min as u64 * 60;
-        if ctx.state.settings.water_consumed_ml < ctx.state.settings.water_goal_ml()
+        if in_window
+            && ctx.state.settings.water_consumed_ml < ctx.state.settings.water_goal_ml()
             && ctx.last_water_reminder.elapsed().as_secs() >= interval_sec
         {
             ctx.last_water_reminder = Instant::now();
@@ -1085,7 +1338,6 @@ fn check_water_and_prayer_reminders(ctx: &mut AppCtx) {
         }
     }
 
-    // 2) Solar prayer reminders (at time + optional 10 min early + optional prayer_pause_media)
     let sched = services::compute_prayer_times(
         ctx.state.settings.prayer_lat,
         ctx.state.settings.prayer_lon,
@@ -1110,9 +1362,7 @@ fn check_water_and_prayer_reminders(ctx: &mut AppCtx) {
             if ctx.state.settings.prayer_pause_media && ctx.rt.is_playing {
                 ctx.rt.is_playing = false;
                 services::send_media_pause();
-                let ck = compute_compact_kind(&ctx.state, &ctx.rt);
-                ctx.sm.set_compact_kind(ck);
-                ctx.comp.set_equalizer_playing(false, ck != CompactKind::Minimal);
+                sync_compact_kind_animated(ctx);
                 sync_lyrics_timer(ctx);
             }
             show_hud_pill(ctx, format!("{} time ({})", p.name, p.hhmm()));
@@ -1120,18 +1370,93 @@ fn check_water_and_prayer_reminders(ctx: &mut AppCtx) {
     }
 }
 
+fn prepare_scrub_neighbor(ctx: &mut AppCtx, dir: i32) {
+    if ctx.scrub_neighbor_dir == dir {
+        return;
+    }
+    ctx.scrub_neighbor_dir = dir;
+    let pages = &ctx.state.settings.enabled_pages;
+    let cur_idx = pages.iter().position(|p| p.eq_ignore_ascii_case(&ctx.rt.active_page)).unwrap_or(0);
+    let target_idx = if dir > 0 {
+        if cur_idx + 1 < pages.len() { Some(cur_idx + 1) } else { None }
+    } else if cur_idx > 0 {
+        Some(cur_idx - 1)
+    } else {
+        None
+    };
+
+    if let Some(ni) = target_idx {
+        ctx.scrub_has_neighbor = true;
+        let next_page = pages[ni].clone();
+        let next_exp = compute_expanded_kind_for(&ctx.state, &ctx.rt, &next_page);
+        let exp_g = expanded_geom(next_exp);
+        let ox = (520.0 - exp_g.w) * 0.5;
+        let eff = ctx.comp.effective_scale();
+        let _ = ctx.gfx.draw_to_surface(&ctx.comp.page_b_surface, eff, |canvas| {
+            let _ = draw_expanded_surface_at(canvas, &ctx.state, &ctx.rt, &next_page, ox, exp_g.w, exp_g.h, false);
+        });
+    } else {
+        ctx.scrub_has_neighbor = false;
+    }
+}
+
+fn handle_horizontal_scrub_delta(ctx: &mut AppCtx, delta: f32) {
+    if !ctx.sm.is_expanded() || ctx.state.settings.enabled_pages.len() <= 1 || delta.abs() < 0.5 {
+        return;
+    }
+    let pages_len = ctx.state.settings.enabled_pages.len();
+    let cur_idx = ctx
+        .state
+        .settings
+        .enabled_pages
+        .iter()
+        .position(|p| p.eq_ignore_ascii_case(&ctx.rt.active_page))
+        .unwrap_or(0);
+    let at_first = cur_idx == 0;
+    let at_last = cur_idx + 1 >= pages_len;
+
+    let next_off_est = ctx.sm.scrub_offset + delta / 280.0;
+    let dir = if next_off_est >= 0.0 { 1 } else { -1 };
+    prepare_scrub_neighbor(ctx, dir);
+
+    let from_geom = expanded_geom(ctx.sm.expanded_kind);
+    let to_geom = if (dir < 0 && !at_first) || (dir > 0 && !at_last) {
+        let ni = if dir > 0 { cur_idx + 1 } else { cur_idx - 1 };
+        let next_page = &ctx.state.settings.enabled_pages[ni];
+        expanded_geom(compute_expanded_kind_for(&ctx.state, &ctx.rt, next_page))
+    } else {
+        from_geom
+    };
+
+    if !ctx.region_in_motion {
+        ctx.region_in_motion = true;
+        update_union_hit_region(ctx);
+    }
+    ctx.sm.apply_trackpad_delta(delta, at_first, at_last, from_geom, to_geom);
+    apply_compositor_frame(ctx);
+    unsafe {
+        SetTimer(ctx.hwnd, TIMER_SCRUB_SNAP, 110, None);
+    }
+}
+
 unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => {
-            return LRESULT(MA_NOACTIVATE as isize);
+            let focusable = APP
+                .with(|c| c.try_borrow().ok().and_then(|b| b.as_ref().map(|x| x.keyboard_focused)).unwrap_or(false));
+            if !focusable {
+                return LRESULT(MA_NOACTIVATE as isize);
+            }
         }
         WM_DISPLAYCHANGE => {
             APP.with(|cell| {
-                if let Some(ref mut ctx) = *cell.borrow_mut() {
-                    sync_display_and_refresh(ctx);
-                    sync_dirty_surfaces(ctx);
-                    apply_compositor_frame(ctx);
-                    update_settled_hit_region(ctx);
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        sync_display_and_refresh(ctx);
+                        sync_dirty_surfaces(ctx);
+                        apply_compositor_frame(ctx);
+                        update_settled_hit_region(ctx);
+                    }
                 }
             });
             return LRESULT(0);
@@ -1140,44 +1465,60 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
             let new_dpi = (wparam.0 & 0xFFFF) as u32;
             let new_scale = (new_dpi.max(96) as f32) / 96.0;
             APP.with(|cell| {
-                if let Some(ref mut ctx) = *cell.borrow_mut() {
-                    let sz = ctx.state.settings.scale_multiplier();
-                    ctx.dpi_scale = new_scale;
-                    ctx.size_scale = sz;
-                    let _ = position_fixed_window(hwnd, ctx.monitor, new_scale, sz);
-                    let _ = ctx.comp.update_dpi_and_scale(&ctx.gfx, new_scale, sz);
-                    ctx.compact_dirty = true;
-                    ctx.page_dirty = true;
-                    ctx.blur_dirty = true;
-                    sync_dirty_surfaces(ctx);
-                    apply_compositor_frame(ctx);
-                    update_settled_hit_region(ctx);
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        let sz = ctx.state.settings.scale_multiplier_for_monitor(ctx.monitor.width(), new_scale);
+                        ctx.dpi_scale = new_scale;
+                        ctx.size_scale = sz;
+                        ctx.sm.set_size_scale_target(sz);
+                        let _ = position_fixed_window(hwnd, ctx.monitor, new_scale, sz);
+                        let _ = ctx.comp.update_dpi_and_scale(&ctx.gfx, new_scale, sz);
+                        ctx.compact_dirty = true;
+                        ctx.page_dirty = true;
+                        ctx.blur_dirty = true;
+                        sync_dirty_surfaces(ctx);
+                        apply_compositor_frame(ctx);
+                        update_settled_hit_region(ctx);
+                    }
                 }
             });
             return LRESULT(0);
         }
         WM_FG_CHANGED => {
+            let mut focus_drop = false;
             APP.with(|cell| {
-                if let Some(ref mut ctx) = *cell.borrow_mut() {
-                    if ctx.state.settings.auto_hide_fullscreen {
-                        let fs = is_fullscreen_active(hwnd, ctx.monitor);
-                        if fs && !ctx.sm.fullscreen_hidden {
-                            ctx.sm.fullscreen_hidden = true;
-                            ctx.comp.animate_root_opacity(0.0);
-                            set_empty_hit_region(hwnd);
-                        } else if !fs && ctx.sm.fullscreen_hidden {
-                            ctx.sm.fullscreen_hidden = false;
-                            ensure_topmost(hwnd);
-                            ctx.comp.animate_root_opacity(1.0);
-                            update_settled_hit_region(ctx);
-                        } else if !fs {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        if ctx.state.settings.auto_hide_fullscreen {
+                            let fs = is_fullscreen_active(hwnd, ctx.monitor);
+                            if fs && !ctx.sm.fullscreen_hidden {
+                                ctx.sm.fullscreen_hidden = true;
+                                ctx.comp.animate_root_opacity(0.0);
+                                set_empty_hit_region(hwnd);
+                            } else if !fs && ctx.sm.fullscreen_hidden {
+                                ctx.sm.fullscreen_hidden = false;
+                                ensure_topmost(hwnd);
+                                ctx.comp.animate_root_opacity(1.0);
+                                update_settled_hit_region(ctx);
+                            } else if !fs {
+                                ensure_topmost(hwnd);
+                            }
+                        } else {
                             ensure_topmost(hwnd);
                         }
-                    } else {
-                        ensure_topmost(hwnd);
+                        if ctx.keyboard_focused {
+                            let fg = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+                            if fg != hwnd {
+                                ctx.keyboard_focused = false;
+                                focus_drop = true;
+                            }
+                        }
                     }
                 }
             });
+            if focus_drop {
+                set_notch_keyboard_focusable(hwnd, false);
+            }
             return LRESULT(0);
         }
         WM_TIMER => {
@@ -1185,135 +1526,291 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
             if id == TIMER_MINUTE {
                 schedule_minute_timer(hwnd);
                 APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        check_water_and_prayer_reminders(ctx);
-                        ctx.compact_dirty = true;
-                        ctx.page_dirty = true;
-                        sync_dirty_surfaces(ctx);
-                    }
-                });
-            } else if id == TIMER_POMO_SEC {
-                APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        if ctx.rt.pomo_running {
-                            if ctx.rt.pomo_remaining_sec > 0 {
-                                ctx.rt.pomo_remaining_sec -= 1;
-                            }
-                            if ctx.rt.pomo_remaining_sec == 0 {
-                                ctx.rt.pomo_running = false;
-                                let _ = KillTimer(hwnd, TIMER_POMO_SEC);
-                                services::play_reminder_chime(ctx.state.settings.reminder_sounds);
-                                if ctx.rt.pomo_mode == "Work" {
-                                    ctx.state.completed_pomodoros_today += 1;
-                                    ctx.state.focus_minutes_today += ctx.state.settings.pomodoro_work_min;
-                                    save_state(&ctx.state);
-                                    show_hud_pill(ctx, "Focus complete · Take a break");
-                                } else {
-                                    show_hud_pill(ctx, "Break finished");
-                                }
-                                ctx.rt.pomo_remaining_sec = ctx.rt.pomo_total_sec;
-                            }
-                            ctx.page_dirty = true;
-                            sync_dirty_surfaces(ctx);
-                        }
-                    }
-                });
-            } else if id == TIMER_COLLAPSE {
-                let _ = KillTimer(hwnd, TIMER_COLLAPSE);
-                APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        if !ctx.rt.is_pinned
-                            && ctx.sm.is_expanded()
-                            && ctx.dragging_volume.is_none()
-                            && ctx.dragging_scrub.is_none()
-                        {
-                            ctx.sm.collapse();
-                            sync_lyrics_timer(ctx);
-                            start_animation(ctx);
-                        }
-                    }
-                });
-            } else if id == TIMER_HUD_HIDE {
-                let _ = KillTimer(hwnd, TIMER_HUD_HIDE);
-                APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        ctx.rt.hud_message = None;
-                        ctx.sm.set_compact_kind(compute_compact_kind(&ctx.state, &ctx.rt));
-                        ctx.compact_dirty = true;
-                        sync_dirty_surfaces(ctx);
-                        start_animation(ctx);
-                    }
-                });
-            } else if id == TIMER_MEDIA_POLL {
-                APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        let mut dirty = false;
-                        if ctx.state.settings.hud_caps_lock {
-                            let caps = services::is_caps_lock_on();
-                            if caps != ctx.last_caps {
-                                ctx.last_caps = caps;
-                                show_hud_pill(ctx, if caps { "Caps Lock On" } else { "Caps Lock Off" });
-                            }
-                        }
-                        if ctx.dragging_volume.is_none() {
-                            let (vol, muted) = services::get_master_volume();
-                            if vol != ctx.rt.volume_pct || muted != ctx.rt.muted {
-                                ctx.rt.volume_pct = vol;
-                                ctx.rt.muted = muted;
-                                dirty = true;
-                            }
-                        }
-                        if dirty {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            check_water_and_prayer_reminders(ctx);
                             ctx.compact_dirty = true;
                             ctx.page_dirty = true;
                             sync_dirty_surfaces(ctx);
                         }
                     }
                 });
+            } else if id == TIMER_POMO_SEC {
+                APP.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            if ctx.rt.pomo_running {
+                                if ctx.rt.pomo_remaining_sec > 0 {
+                                    ctx.rt.pomo_remaining_sec -= 1;
+                                }
+                                if ctx.rt.pomo_remaining_sec == 0 {
+                                    ctx.rt.pomo_running = false;
+                                    let _ = KillTimer(hwnd, TIMER_POMO_SEC);
+                                    services::play_reminder_chime(ctx.state.settings.reminder_sounds);
+                                    if ctx.rt.pomo_mode == "Work" {
+                                        ctx.state.completed_pomodoros_today += 1;
+                                        ctx.state.focus_minutes_today += ctx.state.settings.pomodoro_work_min;
+                                        save_state(&ctx.state);
+                                        show_hud_pill(ctx, "Focus complete · Take a break");
+                                    } else {
+                                        show_hud_pill(ctx, "Break finished");
+                                    }
+                                    ctx.rt.pomo_remaining_sec = ctx.rt.pomo_total_sec;
+                                }
+                                ctx.page_dirty = true;
+                                sync_dirty_surfaces(ctx);
+                            }
+                        }
+                    }
+                });
+            } else if id == TIMER_COLLAPSE {
+                let _ = KillTimer(hwnd, TIMER_COLLAPSE);
+                let mut drop_focus = false;
+                APP.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            if !ctx.rt.is_pinned
+                                && ctx.sm.is_expanded()
+                                && ctx.dragging_volume.is_none()
+                                && ctx.dragging_scrub.is_none()
+                                && !ctx.sm.scrub_active
+                            {
+                                ctx.rt.todo_adding = false;
+                                ctx.sm.collapse();
+                                sync_compact_kind_animated(ctx);
+                                sync_lyrics_timer(ctx);
+                                start_animation(ctx);
+                                if ctx.keyboard_focused {
+                                    ctx.keyboard_focused = false;
+                                    drop_focus = true;
+                                }
+                            }
+                        }
+                    }
+                });
+                if drop_focus {
+                    set_notch_keyboard_focusable(hwnd, false);
+                }
+            } else if id == TIMER_HUD_HIDE {
+                let _ = KillTimer(hwnd, TIMER_HUD_HIDE);
+                APP.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            ctx.rt.hud_message = None;
+                            sync_compact_kind_animated(ctx);
+                            ctx.compact_dirty = true;
+                            sync_dirty_surfaces(ctx);
+                            apply_compositor_frame(ctx);
+                        }
+                    }
+                });
+            } else if id == TIMER_SCRUB_SNAP {
+                let _ = KillTimer(hwnd, TIMER_SCRUB_SNAP);
+                APP.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            let pages = &ctx.state.settings.enabled_pages;
+                            let cur_idx = pages.iter().position(|p| p.eq_ignore_ascii_case(&ctx.rt.active_page)).unwrap_or(0);
+                            let at_first = cur_idx == 0;
+                            let at_last = cur_idx + 1 >= pages.len();
+                            if let Some(dir) = ctx.sm.finish_trackpad_scrub(at_first, at_last) {
+                                let ni = if dir > 0 { (cur_idx + 1).min(pages.len() - 1) } else { cur_idx.saturating_sub(1) };
+                                let new_page = pages[ni].clone();
+                                ctx.rt.active_page = new_page.clone();
+                                ctx.rt.todo_adding = false;
+                                ctx.rt.todo_editing = false;
+                                ctx.rt.todo_show_calendar = false;
+                                let new_exp = compute_expanded_kind(&ctx.state, &ctx.rt);
+                                ctx.sm.morph_expanded(new_exp, false);
+                                let exp_g = expanded_geom(new_exp);
+                                let ox = (520.0 - exp_g.w) * 0.5;
+                                let eff = ctx.comp.effective_scale();
+                                if let Ok(hits) = ctx.gfx.draw_to_surface(&ctx.comp.page_b_surface, eff, |canvas| {
+                                    draw_expanded_surface_at(canvas, &ctx.state, &ctx.rt, &new_page, ox, exp_g.w, exp_g.h, false)
+                                }) {
+                                    ctx.hits = hits;
+                                }
+                                sync_lyrics_timer(ctx);
+                            }
+                            ctx.scrub_neighbor_dir = 0;
+                            start_animation(ctx);
+                        }
+                    }
+                });
+            } else if id == TIMER_MEDIA_POLL {
+                APP.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            let mut dirty = false;
+                            if ctx.state.settings.hud_caps_lock {
+                                let caps = services::is_caps_lock_on();
+                                if caps != ctx.last_caps {
+                                    ctx.last_caps = caps;
+                                    show_hud_kind(
+                                        ctx,
+                                        HudKind::Toggle {
+                                            icon: "\u{E756}",
+                                            label: "Caps Lock".into(),
+                                            on: caps,
+                                        },
+                                    );
+                                }
+                            }
+                            if ctx.state.settings.hud_input_lang {
+                                let lang = services::get_foreground_input_lang();
+                                if lang != ctx.last_input_lang {
+                                    ctx.last_input_lang = lang.clone();
+                                    show_hud_kind(
+                                        ctx,
+                                        HudKind::Toggle {
+                                            icon: icons::GLOBE,
+                                            label: format!("Input · {lang}"),
+                                            on: true,
+                                        },
+                                    );
+                                }
+                            }
+                            if ctx.state.settings.popup_battery {
+                                let (pct, charging, has_bat) = services::get_battery_status();
+                                if has_bat {
+                                    if charging != ctx.last_ac_charging {
+                                        ctx.last_ac_charging = charging;
+                                        show_hud_kind(
+                                            ctx,
+                                            HudKind::Toggle {
+                                                icon: icons::LIGHTNING,
+                                                label: if charging { "Charging".into() } else { format!("On battery · {pct}%") },
+                                                on: charging,
+                                            },
+                                        );
+                                    } else if !charging && pct <= 20 && !ctx.last_low_battery_warned {
+                                        ctx.last_low_battery_warned = true;
+                                        show_hud_pill(ctx, format!("Low battery ({pct}%)"));
+                                    } else if charging || pct > 25 {
+                                        ctx.last_low_battery_warned = false;
+                                    }
+                                }
+                            }
+                            if ctx.state.settings.popup_wifi {
+                                let wifi_ok = services::is_internet_connected();
+                                if wifi_ok != ctx.last_wifi_ok {
+                                    ctx.last_wifi_ok = wifi_ok;
+                                    show_hud_kind(
+                                        ctx,
+                                        HudKind::Toggle {
+                                            icon: icons::WIFI,
+                                            label: "Wi-Fi".into(),
+                                            on: wifi_ok,
+                                        },
+                                    );
+                                }
+                            }
+                            if ctx.dragging_volume.is_none() {
+                                let (vol, muted) = services::get_master_volume();
+                                if vol != ctx.rt.volume_pct || muted != ctx.rt.muted {
+                                    let changed_big = (vol - ctx.rt.volume_pct).abs() >= 2 || muted != ctx.rt.muted;
+                                    ctx.rt.volume_pct = vol;
+                                    ctx.rt.muted = muted;
+                                    dirty = true;
+                                    if changed_big && ctx.state.settings.hud_volume && !ctx.sm.is_expanded() {
+                                        show_hud_kind(ctx, HudKind::Volume { pct: vol, muted });
+                                    }
+                                }
+                            }
+                            if dirty {
+                                ctx.compact_dirty = true;
+                                ctx.page_dirty = true;
+                                sync_dirty_surfaces(ctx);
+                            }
+                        }
+                    }
+                });
+            } else if id == TIMER_NOTIF_POLL {
+                let want = APP.with(|cell| {
+                    cell.try_borrow()
+                        .ok()
+                        .and_then(|b| b.as_ref().map(|c| c.state.settings.show_notifications && c.state.settings.show_hud_pills))
+                        .unwrap_or(false)
+                });
+                if want {
+                    let hwnd_val = hwnd.0 as isize;
+                    services::poll_latest_windows_notification_bg(move |res| {
+                        if let Some(payload) = res {
+                            if let Ok(mut g) = PENDING_NOTIF.get_or_init(|| Mutex::new(None)).lock() {
+                                *g = Some(payload);
+                            }
+                            let _ = PostMessageW(HWND(hwnd_val as *mut _), WM_NOTIF_POLLED, WPARAM(0), LPARAM(0));
+                        }
+                    });
+                }
             } else if id == TIMER_TRANSLATE_DEBOUNCE {
                 let _ = KillTimer(hwnd, TIMER_TRANSLATE_DEBOUNCE);
                 let hwnd_val = hwnd.0 as isize;
                 let inp_opt = APP.with(|cell| {
-                    cell.borrow().as_ref().and_then(|ctx| {
-                        let t = ctx.rt.tools_input.trim();
-                        if ctx.rt.active_page == "Tools" && !t.is_empty() && services::evaluate_smart_input(t).is_none() {
-                            Some(t.to_string())
-                        } else {
-                            None
-                        }
+                    cell.try_borrow().ok().and_then(|b| {
+                        b.as_ref().and_then(|ctx| {
+                            let t = ctx.rt.tools_input.trim();
+                            if ctx.rt.active_page == "Tools" && !t.is_empty() && services::evaluate_smart_input(t).is_none() {
+                                Some((t.to_string(), ctx.state.settings.gemini_api_key.clone()))
+                            } else {
+                                None
+                            }
+                        })
                     })
                 });
-                if let Some(txt) = inp_opt {
-                    std::thread::spawn(move || {
-                        let low = txt.to_lowercase();
-                        let (from, to) = if low.contains("apa") || low.contains("tidak") || low.contains("saya") {
-                            ("id", "en")
-                        } else {
-                            ("en", "id")
-                        };
-                        let res = services::translate_online(&txt, from, to);
-                        if let Ok(mut g) = PENDING_TRANSLATE.get_or_init(|| Mutex::new(None)).lock() {
-                            *g = Some(res);
-                        }
-                        unsafe {
+                if let Some((txt, api_key)) = inp_opt {
+                    if !api_key.trim().is_empty() && txt.contains(' ') {
+                        APP.with(|c| {
+                            if let Ok(mut b) = c.try_borrow_mut() {
+                                if let Some(ref mut ctx) = *b {
+                                    ctx.rt.ask_loading = true;
+                                    ctx.page_dirty = true;
+                                    sync_dirty_surfaces(ctx);
+                                }
+                            }
+                        });
+                        services::ask_gemini_bg(api_key, txt, move |res| {
+                            if let Ok(mut g) = PENDING_GEMINI.get_or_init(|| Mutex::new(None)).lock() {
+                                *g = Some(res);
+                            }
+                            let _ = PostMessageW(HWND(hwnd_val as *mut _), WM_GEMINI_DONE, WPARAM(0), LPARAM(0));
+                        });
+                    } else {
+                        std::thread::spawn(move || {
+                            let low = txt.to_lowercase();
+                            let (from, to) = if low.contains("apa") || low.contains("tidak") || low.contains("saya") {
+                                ("id", "en")
+                            } else {
+                                ("en", "id")
+                            };
+                            let res = services::translate_online(&txt, from, to);
+                            if let Ok(mut g) = PENDING_TRANSLATE.get_or_init(|| Mutex::new(None)).lock() {
+                                *g = Some(res);
+                            }
                             let _ = PostMessageW(HWND(hwnd_val as *mut _), WM_TRANSLATE_DONE, WPARAM(0), LPARAM(0));
-                        }
-                    });
+                        });
+                    }
                 }
             } else if id == TIMER_LYRICS_TICK {
                 APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        if ctx.rt.is_playing && !ctx.rt.lyrics.is_empty() {
-                            let pos = ctx.rt.estimated_track_pos_sec();
-                            let idx = services::active_lyric_index(
-                                &ctx.rt.lyrics,
-                                pos,
-                                ctx.state.settings.lyrics_lead_sec,
-                            );
-                            if idx != ctx.rt.lyric_index {
-                                ctx.rt.lyric_index = idx;
-                                ctx.page_dirty = true;
-                                sync_dirty_surfaces(ctx);
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            if ctx.rt.is_playing && !ctx.rt.lyrics.is_empty() {
+                                let pos = ctx.rt.estimated_track_pos_sec();
+                                let idx = services::active_lyric_index(
+                                    &ctx.rt.lyrics,
+                                    pos,
+                                    ctx.state.settings.lyrics_lead_sec,
+                                );
+                                if idx != ctx.rt.lyric_index {
+                                    ctx.rt.lyric_index = idx;
+                                    ctx.compact_dirty = true;
+                                    ctx.page_dirty = true;
+                                    if !ctx.sm.is_expanded() && ctx.sm.compact_kind == CompactKind::Lyrics {
+                                        sync_compact_kind_animated(ctx);
+                                    }
+                                    sync_dirty_surfaces(ctx);
+                                }
                             }
                         }
                     }
@@ -1325,74 +1822,78 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
             let px = (lparam.0 & 0xFFFF) as i16 as f32;
             let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let mut drag_out_path: Option<String> = None;
+            let mut need_release = false;
             APP.with(|cell| {
-                if let Some(ref mut ctx) = *cell.borrow_mut() {
-                    let _ = KillTimer(hwnd, TIMER_COLLAPSE);
-                    let (lx, ly) = window_px_to_page_dip(ctx, px, py);
-                    ctx.rt.hover_x = lx;
-                    ctx.rt.hover_y = ly;
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        let _ = KillTimer(hwnd, TIMER_COLLAPSE);
+                        let (lx, ly) = window_px_to_page_dip(ctx, px, py);
+                        ctx.rt.hover_x = lx;
+                        ctx.rt.hover_y = ly;
 
-                    if let Some((idx, sx, sy)) = ctx.pending_shelf_drag {
-                        if (px - sx).hypot(py - sy) > 5.0 {
-                            ctx.pending_shelf_drag = None;
-                            let _ = ReleaseCapture();
-                            drag_out_path = ctx.state.shelf.get(idx).map(|s| s.full_path.clone());
+                        if let Some((idx, sx, sy)) = ctx.pending_shelf_drag {
+                            if (px - sx).hypot(py - sy) > 5.0 {
+                                ctx.pending_shelf_drag = None;
+                                need_release = true;
+                                drag_out_path = ctx.state.shelf.get(idx).map(|s| s.full_path.clone());
+                                return;
+                            }
+                        }
+
+                        if let Some((bar_x, bar_w)) = ctx.dragging_volume {
+                            let ratio = ((lx - bar_x) / bar_w.max(1.0)).clamp(0.0, 1.0);
+                            let pct = (ratio * 100.0).round() as i32;
+                            if pct != ctx.rt.volume_pct {
+                                ctx.rt.volume_pct = pct;
+                                ctx.rt.muted = pct == 0;
+                                services::set_master_volume(pct);
+                                ctx.page_dirty = true;
+                                sync_dirty_surfaces(ctx);
+                            }
                             return;
                         }
-                    }
 
-                    // Live volume slider dragging (1% precision)
-                    if let Some((bar_x, bar_w)) = ctx.dragging_volume {
-                        let ratio = ((lx - bar_x) / bar_w.max(1.0)).clamp(0.0, 1.0);
-                        let pct = (ratio * 100.0).round() as i32;
-                        if pct != ctx.rt.volume_pct {
-                            ctx.rt.volume_pct = pct;
-                            ctx.rt.muted = pct == 0;
-                            services::set_master_volume(pct);
+                        if let Some((bar_x, bar_w)) = ctx.dragging_scrub {
+                            let ratio = ((lx - bar_x) / bar_w.max(1.0)).clamp(0.0, 1.0);
+                            ctx.rt.scrub_preview_ratio = Some(ratio);
                             ctx.page_dirty = true;
                             sync_dirty_surfaces(ctx);
+                            return;
                         }
-                        return;
-                    }
 
-                    // Live media scrubber dragging
-                    if let Some((bar_x, bar_w)) = ctx.dragging_scrub {
-                        let ratio = ((lx - bar_x) / bar_w.max(1.0)).clamp(0.0, 1.0);
-                        ctx.rt.scrub_preview_ratio = Some(ratio);
-                        ctx.page_dirty = true;
-                        sync_dirty_surfaces(ctx);
-                        return;
-                    }
+                        let exp_h = expanded_geom(ctx.sm.expanded_kind).h;
+                        let new_dots_hov = ctx.sm.is_expanded() && ly >= exp_h - 32.0 && ly <= exp_h + 4.0;
+                        if new_dots_hov != ctx.rt.dots_hovered {
+                            ctx.rt.dots_hovered = new_dots_hov;
+                            ctx.sm.set_dots_hovered(new_dots_hov);
+                            start_animation(ctx);
+                        }
 
-                    let exp_h = notch::geometry::expanded_geom(ctx.sm.expanded_kind).h;
-                    let new_dots_hov = ctx.sm.is_expanded() && ly >= exp_h - 32.0 && ly <= exp_h + 4.0;
-                    if new_dots_hov != ctx.rt.dots_hovered {
-                        ctx.rt.dots_hovered = new_dots_hov;
-                        ctx.page_dirty = true;
-                        sync_dirty_surfaces(ctx);
-                    }
-
-                    if !ctx.sm.is_expanded() && ctx.state.settings.open_trigger == "Hover" {
-                        let exp = compute_expanded_kind(&ctx.state, &ctx.rt);
-                        ctx.sm.expand(exp);
-                        ctx.page_dirty = true;
-                        ctx.blur_dirty = true;
-                        sync_dirty_surfaces(ctx);
-                        sync_lyrics_timer(ctx);
-                        start_animation(ctx);
-                    }
-                    if !ctx.mouse_tracked {
-                        ctx.mouse_tracked = true;
-                        let mut tme = TRACKMOUSEEVENT {
-                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                            dwFlags: TME_LEAVE,
-                            hwndTrack: hwnd,
-                            dwHoverTime: 0,
-                        };
-                        let _ = TrackMouseEvent(&mut tme);
+                        if !ctx.sm.is_expanded() && ctx.state.settings.open_trigger == "Hover" {
+                            let exp = compute_expanded_kind(&ctx.state, &ctx.rt);
+                            ctx.sm.expand(exp);
+                            ctx.page_dirty = true;
+                            ctx.blur_dirty = true;
+                            sync_dirty_surfaces(ctx);
+                            sync_lyrics_timer(ctx);
+                            start_animation(ctx);
+                        }
+                        if !ctx.mouse_tracked {
+                            ctx.mouse_tracked = true;
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            let _ = TrackMouseEvent(&mut tme);
+                        }
                     }
                 }
             });
+            if need_release {
+                let _ = ReleaseCapture();
+            }
             if let Some(path) = drag_out_path {
                 let _ = ole_dnd::start_file_drag_out(&path);
             }
@@ -1400,20 +1901,22 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
         }
         WM_MOUSELEAVE => {
             APP.with(|cell| {
-                if let Some(ref mut ctx) = *cell.borrow_mut() {
-                    ctx.mouse_tracked = false;
-                    if ctx.dragging_volume.is_some() || ctx.dragging_scrub.is_some() {
-                        return;
-                    }
-                    if ctx.rt.dots_hovered {
-                        ctx.rt.dots_hovered = false;
-                        ctx.page_dirty = true;
-                        sync_dirty_surfaces(ctx);
-                    }
-                    ctx.rt.hover_x = -100.0;
-                    ctx.rt.hover_y = -100.0;
-                    if !ctx.rt.is_pinned && ctx.sm.is_expanded() {
-                        SetTimer(hwnd, TIMER_COLLAPSE, HOVER_CLOSE_DELAY_MS, None);
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        ctx.mouse_tracked = false;
+                        if ctx.dragging_volume.is_some() || ctx.dragging_scrub.is_some() {
+                            return;
+                        }
+                        if ctx.rt.dots_hovered {
+                            ctx.rt.dots_hovered = false;
+                            ctx.sm.set_dots_hovered(false);
+                            start_animation(ctx);
+                        }
+                        ctx.rt.hover_x = -100.0;
+                        ctx.rt.hover_y = -100.0;
+                        if !ctx.rt.is_pinned && ctx.sm.is_expanded() {
+                            SetTimer(hwnd, TIMER_COLLAPSE, HOVER_CLOSE_DELAY_MS, None);
+                        }
                     }
                 }
             });
@@ -1422,59 +1925,97 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
         WM_LBUTTONDOWN => {
             let px = (lparam.0 & 0xFFFF) as i16 as f32;
             let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let mut need_capture = false;
+            let mut focus_change: Option<bool> = None;
             APP.with(|cell| {
-                if let Some(ref mut ctx) = *cell.borrow_mut() {
-                    if !ctx.sm.is_expanded() {
-                        handle_notch_action(ctx, NotchAction::ToggleExpand);
-                        sync_lyrics_timer(ctx);
-                        return;
-                    }
-                    let (lx, ly) = window_px_to_page_dip(ctx, px, py);
-                    ctx.rt.hover_x = lx;
-                    ctx.rt.hover_y = ly;
-                    let act = ctx.hits.iter().find(|h| h.contains(lx, ly)).map(|h| h.action.clone());
-                    if let Some(action) = act {
-                        match action {
-                            NotchAction::ShelfDragOut(idx) => {
-                                ctx.pending_shelf_drag = Some((idx, px, py));
-                                let _ = SetCapture(hwnd);
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        if !ctx.sm.is_expanded() {
+                            focus_change = handle_notch_action(ctx, NotchAction::ToggleExpand);
+                            return;
+                        }
+                        let (lx, ly) = window_px_to_page_dip(ctx, px, py);
+                        ctx.rt.hover_x = lx;
+                        ctx.rt.hover_y = ly;
+                        let act = ctx.hits.iter().find(|h| h.contains(lx, ly)).map(|h| h.action.clone());
+                        if let Some(action) = act {
+                            match action {
+                                NotchAction::ShelfDragOut(idx) => {
+                                    ctx.pending_shelf_drag = Some((idx, px, py));
+                                    need_capture = true;
+                                }
+                                NotchAction::VolumeSlider { .. } | NotchAction::MediaScrub { .. } => {
+                                    focus_change = handle_notch_action(ctx, action);
+                                    need_capture = true;
+                                }
+                                other => {
+                                    focus_change = handle_notch_action(ctx, other);
+                                }
                             }
-                            NotchAction::VolumeSlider { .. } | NotchAction::MediaScrub { .. } => {
-                                handle_notch_action(ctx, action);
-                                let _ = SetCapture(hwnd);
-                            }
-                            other => handle_notch_action(ctx, other),
                         }
                     }
                 }
             });
+            if let Some(f) = focus_change {
+                set_notch_keyboard_focusable(hwnd, f);
+            }
+            if need_capture {
+                let _ = SetCapture(hwnd);
+            }
             return LRESULT(0);
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            let mut need_release = false;
+            let mut shelf_open_idx: Option<usize> = None;
             APP.with(|cell| {
-                if let Some(ref mut ctx) = *cell.borrow_mut() {
-                    let was_vol = ctx.dragging_volume.take().is_some();
-                    let was_scrub = ctx.dragging_scrub.take().is_some();
-                    let was_shelf = ctx.pending_shelf_drag.take();
-                    if was_vol || was_scrub || was_shelf.is_some() {
-                        let _ = ReleaseCapture();
-                    }
-                    if was_scrub {
-                        if let Some(ratio) = ctx.rt.scrub_preview_ratio.take() {
-                            if ctx.rt.track_duration_sec > 0.5 {
-                                let target_sec = (ratio as f64) * ctx.rt.track_duration_sec;
-                                ctx.rt.track_pos_sec = target_sec;
-                                ctx.rt.track_pos_updated = Instant::now();
-                                services::media_seek(target_sec);
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        let was_vol = ctx.dragging_volume.take().is_some();
+                        let was_scrub = ctx.dragging_scrub.take().is_some();
+                        let was_shelf = ctx.pending_shelf_drag.take();
+                        if msg == WM_LBUTTONUP && (was_vol || was_scrub || was_shelf.is_some()) {
+                            need_release = true;
+                        }
+                        if was_scrub {
+                            if let Some(ratio) = ctx.rt.scrub_preview_ratio.take() {
+                                if ctx.rt.track_duration_sec > 0.5 {
+                                    let target_sec = (ratio as f64) * ctx.rt.track_duration_sec;
+                                    ctx.rt.track_pos_sec = target_sec;
+                                    ctx.rt.track_pos_updated = Instant::now();
+                                    services::media_seek(target_sec);
+                                }
+                                ctx.page_dirty = true;
+                                sync_dirty_surfaces(ctx);
                             }
-                            ctx.page_dirty = true;
-                            sync_dirty_surfaces(ctx);
+                        }
+                        if msg == WM_LBUTTONUP {
+                            if let Some((idx, _, _)) = was_shelf {
+                                shelf_open_idx = Some(idx);
+                            }
                         }
                     }
-                    if msg == WM_LBUTTONUP {
-                        if let Some((idx, _, _)) = was_shelf {
-                            handle_notch_action(ctx, NotchAction::ShelfOpen(idx));
+                }
+            });
+            if need_release {
+                let _ = ReleaseCapture();
+            }
+            if let Some(idx) = shelf_open_idx {
+                APP.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            let _ = handle_notch_action(ctx, NotchAction::ShelfOpen(idx));
                         }
+                    }
+                });
+            }
+            return LRESULT(0);
+        }
+        WM_MOUSEHWHEEL => {
+            let delta = ((wparam.0 >> 16) as u16) as i16 as f32;
+            APP.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        handle_horizontal_scrub_delta(ctx, delta);
                     }
                 }
             });
@@ -1482,14 +2023,25 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as u16) as i16;
+            let shift = (GetKeyState(0x10) as u16 & 0x8000) != 0;
             APP.with(|cell| {
-                if let Some(ref mut ctx) = *cell.borrow_mut() {
-                    if ctx.sm.is_expanded() && ctx.state.settings.enabled_pages.len() > 1 {
-                        let pages = &ctx.state.settings.enabled_pages;
-                        let idx = pages.iter().position(|p| p.eq_ignore_ascii_case(&ctx.rt.active_page)).unwrap_or(0);
-                        let next = if delta < 0 { (idx + 1) % pages.len() } else { (idx + pages.len() - 1) % pages.len() };
-                        let target_page = pages[next].clone();
-                        switch_page_animated(ctx, target_page);
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        if shift {
+                            handle_horizontal_scrub_delta(ctx, -(delta as f32));
+                        } else if ctx.sm.is_expanded() && ctx.state.settings.enabled_pages.len() > 1 {
+                            let pages = &ctx.state.settings.enabled_pages;
+                            let idx = pages.iter().position(|p| p.eq_ignore_ascii_case(&ctx.rt.active_page)).unwrap_or(0);
+                            let next = if delta < 0 {
+                                (idx + 1).min(pages.len() - 1)
+                            } else {
+                                idx.saturating_sub(1)
+                            };
+                            if next != idx {
+                                let target_page = pages[next].clone();
+                                switch_page_animated(ctx, target_page);
+                            }
+                        }
                     }
                 }
             });
@@ -1497,72 +2049,99 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
         }
         WM_CHAR => {
             if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                let mut focus_change: Option<bool> = None;
+                let mut launch_gemini: Option<(String, String)> = None;
                 APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        if !ctx.sm.is_expanded() {
-                            return;
-                        }
-                        if ctx.rt.active_page == "Todo" {
-                            if ch == '\x08' {
-                                ctx.rt.todo_draft.pop();
-                            } else if ch == '\r' || ch == '\n' {
-                                if !ctx.rt.todo_draft.trim().is_empty() {
-                                    let title = ctx.rt.todo_draft.trim().to_string();
-                                    let now_lbl = LocalDateTime::now().format_hhmm();
-                                    ctx.state.todos.insert(0, TodoItem { title, is_done: false, time_label: now_lbl });
-                                    ctx.rt.todo_draft.clear();
-                                    save_state(&ctx.state);
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            if !ctx.sm.is_expanded() {
+                                return;
+                            }
+                            if ctx.rt.active_page == "Todo" && ctx.rt.todo_adding {
+                                if ch == '\x08' {
+                                    ctx.rt.todo_draft.pop();
+                                } else if ch == '\x1B' {
+                                    focus_change = handle_notch_action(ctx, NotchAction::TodoCancelAdd);
+                                    return;
+                                } else if ch == '\r' || ch == '\n' {
+                                    focus_change = handle_notch_action(ctx, NotchAction::TodoAddQuick);
+                                    return;
+                                } else if !ch.is_control() {
+                                    ctx.rt.todo_draft.push(ch);
                                 }
-                            } else if !ch.is_control() {
-                                ctx.rt.todo_draft.push(ch);
-                            }
-                            ctx.page_dirty = true;
-                            sync_dirty_surfaces(ctx);
-                        } else if ctx.rt.active_page == "Tools" {
-                            if ch == '\x08' {
-                                ctx.rt.tools_input.pop();
-                            } else if ch == '\r' || ch == '\n' {
-                                let _ = KillTimer(hwnd, TIMER_TRANSLATE_DEBOUNCE);
-                                if let Some(res) = services::evaluate_smart_input(&ctx.rt.tools_input) {
-                                    ctx.rt.tools_result = res;
-                                } else {
-                                    ctx.rt.tools_result = "Translating...".into();
-                                    SetTimer(hwnd, TIMER_TRANSLATE_DEBOUNCE, 10, None);
+                                ctx.page_dirty = true;
+                                sync_dirty_surfaces(ctx);
+                            } else if ctx.rt.active_page == "Tools" {
+                                if ch == '\x08' {
+                                    ctx.rt.tools_input.pop();
+                                } else if ch == '\r' || ch == '\n' {
+                                    let _ = KillTimer(hwnd, TIMER_TRANSLATE_DEBOUNCE);
+                                    let t = ctx.rt.tools_input.trim().to_string();
+                                    if let Some(res) = services::evaluate_smart_input(&t) {
+                                        ctx.rt.tools_result = res;
+                                    } else if !ctx.state.settings.gemini_api_key.trim().is_empty() && !t.is_empty() {
+                                        ctx.rt.ask_loading = true;
+                                        ctx.rt.tools_result = "Asking Gemini...".into();
+                                        launch_gemini = Some((ctx.state.settings.gemini_api_key.clone(), t));
+                                    } else if !t.is_empty() {
+                                        ctx.rt.tools_result = "Translating...".into();
+                                        SetTimer(hwnd, TIMER_TRANSLATE_DEBOUNCE, 10, None);
+                                    }
+                                } else if !ch.is_control() {
+                                    ctx.rt.tools_input.push(ch);
                                 }
-                            } else if !ch.is_control() {
-                                ctx.rt.tools_input.push(ch);
+                                if launch_gemini.is_none() && ch != '\r' && ch != '\n' {
+                                    if let Some(res) = services::evaluate_smart_input(&ctx.rt.tools_input) {
+                                        let _ = KillTimer(hwnd, TIMER_TRANSLATE_DEBOUNCE);
+                                        ctx.rt.tools_result = res;
+                                    } else if !ctx.rt.tools_input.trim().is_empty() {
+                                        ctx.rt.tools_result = if ctx.state.settings.gemini_api_key.trim().is_empty() {
+                                            "Translating...".into()
+                                        } else {
+                                            "Press Enter to ask Gemini...".into()
+                                        };
+                                        SetTimer(hwnd, TIMER_TRANSLATE_DEBOUNCE, 420, None);
+                                    } else {
+                                        let _ = KillTimer(hwnd, TIMER_TRANSLATE_DEBOUNCE);
+                                        ctx.rt.tools_result = "Math, units, FX, translation, or Ask Gemini...".into();
+                                    }
+                                }
+                                ctx.page_dirty = true;
+                                sync_dirty_surfaces(ctx);
                             }
-                            if let Some(res) = services::evaluate_smart_input(&ctx.rt.tools_input) {
-                                let _ = KillTimer(hwnd, TIMER_TRANSLATE_DEBOUNCE);
-                                ctx.rt.tools_result = res;
-                            } else if !ctx.rt.tools_input.trim().is_empty() {
-                                ctx.rt.tools_result = "Translating...".into();
-                                SetTimer(hwnd, TIMER_TRANSLATE_DEBOUNCE, 300, None);
-                            } else {
-                                let _ = KillTimer(hwnd, TIMER_TRANSLATE_DEBOUNCE);
-                                ctx.rt.tools_result = "Type an expression, unit, FX, or text to translate".into();
-                            }
-                            ctx.page_dirty = true;
-                            sync_dirty_surfaces(ctx);
                         }
                     }
                 });
+                if let Some((key, prompt)) = launch_gemini {
+                    let hwnd_val = hwnd.0 as isize;
+                    services::ask_gemini_bg(key, prompt, move |res| {
+                        if let Ok(mut g) = PENDING_GEMINI.get_or_init(|| Mutex::new(None)).lock() {
+                            *g = Some(res);
+                        }
+                        let _ = PostMessageW(HWND(hwnd_val as *mut _), WM_GEMINI_DONE, WPARAM(0), LPARAM(0));
+                    });
+                }
+                if let Some(f) = focus_change {
+                    set_notch_keyboard_focusable(hwnd, f);
+                }
             }
             return LRESULT(0);
         }
         WM_SHELF_DRAG_ENTER => {
             APP.with(|cell| {
-                if let Some(ref mut ctx) = *cell.borrow_mut() {
-                    ctx.rt.shelf_tab_clipboard = false;
-                    if ctx.sm.is_expanded() {
-                        switch_page_animated(ctx, "Shelf".into());
-                    } else {
-                        ctx.rt.active_page = "Shelf".into();
-                        ctx.sm.expand(ExpandedKind::Standard);
-                        ctx.page_dirty = true;
-                        ctx.blur_dirty = true;
-                        sync_dirty_surfaces(ctx);
-                        start_animation(ctx);
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        ctx.rt.shelf_tab_clipboard = false;
+                        if ctx.sm.is_expanded() {
+                            switch_page_animated(ctx, "Shelf".into());
+                        } else {
+                            ctx.rt.active_page = "Shelf".into();
+                            ctx.sm.expand(ExpandedKind::Standard);
+                            ctx.page_dirty = true;
+                            ctx.blur_dirty = true;
+                            sync_dirty_surfaces(ctx);
+                            start_animation(ctx);
+                        }
                     }
                 }
             });
@@ -1572,28 +2151,30 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
             let added = ole_dnd::take_dropped_paths();
             if !added.is_empty() {
                 APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        for p in added {
-                            if ctx.state.shelf.iter().any(|s| s.full_path.eq_ignore_ascii_case(&p)) {
-                                continue;
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            for p in added {
+                                if ctx.state.shelf.iter().any(|s| s.full_path.eq_ignore_ascii_case(&p)) {
+                                    continue;
+                                }
+                                let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                                let name = std::path::Path::new(&p)
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| p.clone());
+                                ctx.state.shelf.insert(0, ShelfItem { full_path: p, file_name: name, size_bytes: size });
                             }
-                            let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-                            let name = std::path::Path::new(&p)
-                                .file_name()
-                                .map(|n| n.to_string_lossy().to_string())
-                                .unwrap_or_else(|| p.clone());
-                            ctx.state.shelf.insert(0, ShelfItem { full_path: p, file_name: name, size_bytes: size });
-                        }
-                        ctx.rt.shelf_tab_clipboard = false;
-                        save_state(&ctx.state);
-                        if ctx.sm.is_expanded() {
-                            switch_page_animated(ctx, "Shelf".into());
-                        } else {
-                            ctx.rt.active_page = "Shelf".into();
-                            ctx.sm.expand(ExpandedKind::Standard);
-                            ctx.page_dirty = true;
-                            sync_dirty_surfaces(ctx);
-                            start_animation(ctx);
+                            ctx.rt.shelf_tab_clipboard = false;
+                            save_state(&ctx.state);
+                            if ctx.sm.is_expanded() {
+                                switch_page_animated(ctx, "Shelf".into());
+                            } else {
+                                ctx.rt.active_page = "Shelf".into();
+                                ctx.sm.expand(ExpandedKind::Standard);
+                                ctx.page_dirty = true;
+                                sync_dirty_surfaces(ctx);
+                                start_animation(ctx);
+                            }
                         }
                     }
                 });
@@ -1605,19 +2186,21 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                 let trimmed = txt.trim().to_string();
                 if !trimmed.is_empty() {
                     APP.with(|cell| {
-                        if let Some(ref mut ctx) = *cell.borrow_mut() {
-                            let max_items = ctx.state.settings.max_clipboard_items.max(5);
-                            let now_lbl = LocalDateTime::now().format_hhmm();
-                            ctx.state.clipboard_history.retain(|c| c.text != trimmed);
-                            ctx.state.clipboard_history.insert(0, ClipboardEntry { text: trimmed, time_label: now_lbl, is_pinned: false });
-                            let mut pinned: Vec<_> = ctx.state.clipboard_history.iter().filter(|c| c.is_pinned).cloned().collect();
-                            let unpinned: Vec<_> = ctx.state.clipboard_history.iter().filter(|c| !c.is_pinned).take(max_items).cloned().collect();
-                            pinned.extend(unpinned);
-                            ctx.state.clipboard_history = pinned;
-                            save_state(&ctx.state);
-                            if ctx.rt.active_page == "Shelf" && ctx.rt.shelf_tab_clipboard {
-                                ctx.page_dirty = true;
-                                sync_dirty_surfaces(ctx);
+                        if let Ok(mut b) = cell.try_borrow_mut() {
+                            if let Some(ref mut ctx) = *b {
+                                let max_items = ctx.state.settings.max_clipboard_items.max(5);
+                                let now_lbl = LocalDateTime::now().format_hhmm();
+                                ctx.state.clipboard_history.retain(|c| c.text != trimmed);
+                                ctx.state.clipboard_history.insert(0, ClipboardEntry { text: trimmed, time_label: now_lbl, is_pinned: false });
+                                let mut pinned: Vec<_> = ctx.state.clipboard_history.iter().filter(|c| c.is_pinned).cloned().collect();
+                                let unpinned: Vec<_> = ctx.state.clipboard_history.iter().filter(|c| !c.is_pinned).take(max_items).cloned().collect();
+                                pinned.extend(unpinned);
+                                ctx.state.clipboard_history = pinned;
+                                save_state(&ctx.state);
+                                if ctx.rt.active_page == "Shelf" && ctx.rt.shelf_tab_clipboard {
+                                    ctx.page_dirty = true;
+                                    sync_dirty_surfaces(ctx);
+                                }
                             }
                         }
                     });
@@ -1627,15 +2210,21 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
         }
         WM_HOTKEY => {
             let id = wparam.0 as i32;
+            let mut focus_change = None;
             APP.with(|cell| {
-                if let Some(ref mut ctx) = *cell.borrow_mut() {
-                    if id == HOTKEY_TOOLS {
-                        handle_notch_action(ctx, NotchAction::OpenQuickTools);
-                    } else if id == HOTKEY_OCR {
-                        handle_notch_action(ctx, NotchAction::LaunchOcr);
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        if id == HOTKEY_TOOLS {
+                            focus_change = handle_notch_action(ctx, NotchAction::OpenQuickTools);
+                        } else if id == HOTKEY_OCR {
+                            focus_change = handle_notch_action(ctx, NotchAction::LaunchOcr);
+                        }
                     }
                 }
             });
+            if let Some(f) = focus_change {
+                set_notch_keyboard_focusable(hwnd, f);
+            }
             return LRESULT(0);
         }
         WM_OCR_DONE => {
@@ -1647,30 +2236,58 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                 .or_else(services::read_clipboard_text);
             if let Some(t) = txt {
                 APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        ctx.rt.tools_result = t.chars().take(180).collect();
-                        ctx.page_dirty = true;
-                        sync_dirty_surfaces(ctx);
-                        if !t.starts_with("Smart OCR cancelled") && !t.starts_with("Area captured:") {
-                            show_hud_pill(ctx, "OCR copied to clipboard");
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            ctx.rt.tools_result = t.chars().take(180).collect();
+                            ctx.page_dirty = true;
+                            sync_dirty_surfaces(ctx);
+                            if !t.starts_with("Smart OCR cancelled") && !t.starts_with("Area captured:") {
+                                show_hud_pill(ctx, "OCR copied to clipboard");
+                            }
                         }
                     }
                 });
             }
             return LRESULT(0);
         }
-        WM_TRANSLATE_DONE => {
-            if let Some(res) = PENDING_TRANSLATE
+        WM_TRANSLATE_DONE | WM_GEMINI_DONE => {
+            let lock = if msg == WM_GEMINI_DONE { &PENDING_GEMINI } else { &PENDING_TRANSLATE };
+            if let Some(res) = lock.get_or_init(|| Mutex::new(None)).lock().ok().and_then(|mut g| g.take()) {
+                APP.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            ctx.rt.ask_loading = false;
+                            ctx.rt.tools_result = res;
+                            ctx.page_dirty = true;
+                            sync_dirty_surfaces(ctx);
+                        }
+                    }
+                });
+            }
+            return LRESULT(0);
+        }
+        WM_NOTIF_POLLED => {
+            if let Some((app, title, body)) = PENDING_NOTIF
                 .get_or_init(|| Mutex::new(None))
                 .lock()
                 .ok()
                 .and_then(|mut g| g.take())
             {
                 APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        ctx.rt.tools_result = res;
-                        ctx.page_dirty = true;
-                        sync_dirty_surfaces(ctx);
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            if ctx.state.settings.show_notifications {
+                                let show_prev = ctx.state.settings.show_message_preview;
+                                show_hud_kind(
+                                    ctx,
+                                    HudKind::Notification {
+                                        app,
+                                        title: if show_prev { title } else { String::new() },
+                                        body: if show_prev { body } else { "New notification".into() },
+                                    },
+                                );
+                            }
+                        }
                     }
                 });
             }
@@ -1679,74 +2296,73 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
         WM_MEDIA_UPDATED => {
             let sess = services::cached_media_session();
             APP.with(|cell| {
-                if let Some(ref mut ctx) = *cell.borrow_mut() {
-                    if !sess.found {
-                        if ctx.rt.has_media_session {
-                            ctx.rt.has_media_session = false;
-                            ctx.rt.is_playing = false;
-                            ctx.rt.track_title = "No media playing".into();
-                            ctx.rt.track_artist = "Play audio in any app".into();
-                            ctx.rt.track_source.clear();
-                            ctx.rt.track_pos_sec = 0.0;
-                            ctx.rt.track_duration_sec = 0.0;
-                            ctx.rt.album_art_bgra = None;
-                            ctx.rt.album_dominant_rgb = None;
-                            ctx.rt.lyrics.clear();
-                            ctx.rt.lyrics_state = services::LyricsState::Idle;
-                            let ck = compute_compact_kind(&ctx.state, &ctx.rt);
-                            ctx.sm.set_compact_kind(ck);
-                            ctx.comp.set_equalizer_playing(false, false);
-                            ctx.compact_dirty = true;
-                            ctx.page_dirty = true;
-                            sync_dirty_surfaces(ctx);
-                            apply_compositor_frame(ctx);
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        if !sess.found {
+                            if ctx.rt.has_media_session {
+                                ctx.rt.has_media_session = false;
+                                ctx.rt.is_playing = false;
+                                ctx.rt.track_title = "Not Playing".into();
+                                ctx.rt.track_artist = "Play audio in any app".into();
+                                ctx.rt.track_source.clear();
+                                ctx.rt.track_pos_sec = 0.0;
+                                ctx.rt.track_duration_sec = 0.0;
+                                ctx.rt.album_art_bgra = None;
+                                ctx.rt.album_dominant_rgb = None;
+                                ctx.rt.lyrics.clear();
+                                ctx.rt.lyrics_state = services::LyricsState::Idle;
+                                sync_compact_kind_animated(ctx);
+                                sync_lyrics_timer(ctx);
+                                ctx.compact_dirty = true;
+                                ctx.page_dirty = true;
+                                sync_dirty_surfaces(ctx);
+                                apply_compositor_frame(ctx);
+                            }
+                            return;
                         }
-                        return;
-                    }
-                    let track_changed = sess.title != ctx.rt.track_title || sess.artist != ctx.rt.track_artist;
-                    let play_changed = sess.is_playing != ctx.rt.is_playing;
-                    ctx.rt.has_media_session = true;
-                    ctx.rt.track_title = sess.title.clone();
-                    ctx.rt.track_artist = sess.artist.clone();
-                    ctx.rt.track_source = sess.source.clone();
-                    ctx.rt.is_playing = sess.is_playing;
-                    if ctx.dragging_scrub.is_none() {
-                        ctx.rt.track_pos_sec = sess.position_sec;
-                        ctx.rt.track_pos_updated = Instant::now();
-                    }
-                    ctx.rt.track_duration_sec = sess.duration_sec;
-                    if track_changed || ctx.rt.album_art_bgra.is_none() {
-                        ctx.rt.album_art_bgra = sess.thumbnail_bgra.clone();
-                        ctx.rt.album_dominant_rgb = sess.dominant_rgb;
-                    }
-
-                    if track_changed {
-                        let key = format!("{}|{}", sess.artist.to_lowercase(), sess.title.to_lowercase());
-                        if ctx.rt.last_lyrics_key != key {
-                            ctx.rt.last_lyrics_key = key;
-                            ctx.rt.lyric_index = 0;
-                            ctx.rt.lyrics.clear();
-                            ctx.rt.lyrics_state = services::LyricsState::Loading;
-                            trigger_lyrics_fetch(hwnd, sess.artist.clone(), sess.title.clone());
+                        let track_changed = sess.title != ctx.rt.track_title || sess.artist != ctx.rt.track_artist;
+                        let play_changed = sess.is_playing != ctx.rt.is_playing;
+                        ctx.rt.has_media_session = true;
+                        ctx.rt.track_title = sess.title.clone();
+                        ctx.rt.track_artist = sess.artist.clone();
+                        ctx.rt.track_source = sess.source.clone();
+                        ctx.rt.is_playing = sess.is_playing;
+                        if ctx.dragging_scrub.is_none() {
+                            ctx.rt.track_pos_sec = sess.position_sec;
+                            ctx.rt.track_pos_updated = Instant::now();
                         }
-                    } else if !ctx.rt.lyrics.is_empty() {
-                        ctx.rt.lyric_index = services::active_lyric_index(
-                            &ctx.rt.lyrics,
-                            sess.position_sec,
-                            ctx.state.settings.lyrics_lead_sec,
-                        );
-                    }
+                        ctx.rt.track_duration_sec = sess.duration_sec;
+                        if track_changed || ctx.rt.album_art_bgra.is_none() {
+                            ctx.rt.album_art_bgra = sess.thumbnail_bgra.clone();
+                            ctx.rt.album_dominant_rgb = sess.dominant_rgb;
+                        }
 
-                    let ck = compute_compact_kind(&ctx.state, &ctx.rt);
-                    ctx.sm.set_compact_kind(ck);
-                    if track_changed || play_changed {
-                        ctx.comp.set_equalizer_playing(ctx.rt.is_playing, ck != CompactKind::Minimal);
-                        sync_lyrics_timer(ctx);
+                        if track_changed {
+                            let key = format!("{}|{}", sess.artist.to_lowercase(), sess.title.to_lowercase());
+                            if ctx.rt.last_lyrics_key != key {
+                                ctx.rt.last_lyrics_key = key;
+                                ctx.rt.lyric_index = 0;
+                                ctx.rt.lyrics.clear();
+                                ctx.rt.lyrics_state = services::LyricsState::Loading;
+                                trigger_lyrics_fetch(hwnd, sess.artist.clone(), sess.title.clone());
+                            }
+                        } else if !ctx.rt.lyrics.is_empty() {
+                            ctx.rt.lyric_index = services::active_lyric_index(
+                                &ctx.rt.lyrics,
+                                sess.position_sec,
+                                ctx.state.settings.lyrics_lead_sec,
+                            );
+                        }
+
+                        sync_compact_kind_animated(ctx);
+                        if track_changed || play_changed {
+                            sync_lyrics_timer(ctx);
+                        }
+                        ctx.compact_dirty = true;
+                        ctx.page_dirty = true;
+                        sync_dirty_surfaces(ctx);
+                        apply_compositor_frame(ctx);
                     }
-                    ctx.compact_dirty = true;
-                    ctx.page_dirty = true;
-                    sync_dirty_surfaces(ctx);
-                    apply_compositor_frame(ctx);
                 }
             });
             return LRESULT(0);
@@ -1759,20 +2375,24 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                 .and_then(|mut g| g.take());
             if let Some((artist, title, st, lines)) = payload {
                 APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        if ctx.rt.track_artist.eq_ignore_ascii_case(&artist)
-                            && ctx.rt.track_title.eq_ignore_ascii_case(&title)
-                        {
-                            ctx.rt.lyrics_state = st;
-                            ctx.rt.lyrics = lines;
-                            ctx.rt.lyric_index = services::active_lyric_index(
-                                &ctx.rt.lyrics,
-                                ctx.rt.estimated_track_pos_sec(),
-                                ctx.state.settings.lyrics_lead_sec,
-                            );
-                            sync_lyrics_timer(ctx);
-                            ctx.page_dirty = true;
-                            sync_dirty_surfaces(ctx);
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            if ctx.rt.track_artist.eq_ignore_ascii_case(&artist)
+                                && ctx.rt.track_title.eq_ignore_ascii_case(&title)
+                            {
+                                ctx.rt.lyrics_state = st;
+                                ctx.rt.lyrics = lines;
+                                ctx.rt.lyric_index = services::active_lyric_index(
+                                    &ctx.rt.lyrics,
+                                    ctx.rt.estimated_track_pos_sec(),
+                                    ctx.state.settings.lyrics_lead_sec,
+                                );
+                                sync_lyrics_timer(ctx);
+                                sync_compact_kind_animated(ctx);
+                                ctx.compact_dirty = true;
+                                ctx.page_dirty = true;
+                                sync_dirty_surfaces(ctx);
+                            }
                         }
                     }
                 });
@@ -1787,23 +2407,27 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                 .and_then(|mut g| g.take());
             if let Some((lat, lon, name)) = loc {
                 APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        ctx.state.settings.use_auto_location = true;
-                        ctx.state.settings.prayer_lat = lat;
-                        ctx.state.settings.prayer_lon = lon;
-                        ctx.state.settings.prayer_city = name.clone();
-                        save_state(&ctx.state);
-                        services::refresh_weather_bg(lat, lon);
-                        ctx.page_dirty = true;
-                        sync_dirty_surfaces(ctx);
-                        show_hud_pill(ctx, format!("Location updated: {name}"));
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            ctx.state.settings.use_auto_location = true;
+                            ctx.state.settings.prayer_lat = lat;
+                            ctx.state.settings.prayer_lon = lon;
+                            ctx.state.settings.prayer_city = name.clone();
+                            save_state(&ctx.state);
+                            services::refresh_weather_bg(lat, lon);
+                            ctx.page_dirty = true;
+                            sync_dirty_surfaces(ctx);
+                            show_hud_pill(ctx, format!("Location updated: {name}"));
+                        }
                     }
                 });
                 redraw_settings();
             } else {
                 APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        show_hud_pill(ctx, "Location access unavailable");
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            show_hud_pill(ctx, "Location access unavailable");
+                        }
                     }
                 });
             }
@@ -1817,13 +2441,15 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                 .and_then(|mut g| g.take());
             if let Some(evs) = events {
                 APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        let count = evs.len();
-                        ctx.state.events = evs;
-                        save_state(&ctx.state);
-                        ctx.page_dirty = true;
-                        sync_dirty_surfaces(ctx);
-                        show_hud_pill(ctx, format!("Synced {count} iCal events"));
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            let count = evs.len();
+                            ctx.state.events = evs;
+                            save_state(&ctx.state);
+                            ctx.page_dirty = true;
+                            sync_dirty_surfaces(ctx);
+                            show_hud_pill(ctx, format!("Synced {count} iCal events"));
+                        }
                     }
                 });
             }
@@ -1833,8 +2459,10 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
             let ev = (lparam.0 & 0xFFFF) as u32;
             if ev == WM_LBUTTONUP {
                 APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        handle_notch_action(ctx, NotchAction::ToggleExpand);
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            let _ = handle_notch_action(ctx, NotchAction::ToggleExpand);
+                        }
                     }
                 });
             } else if ev == WM_RBUTTONUP {
@@ -1843,12 +2471,39 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
             return LRESULT(0);
         }
         WM_COMMAND => {
-            match wparam.0 & 0xFFFF {
-                MENU_TOGGLE => APP.with(|cell| { if let Some(ref mut c) = *cell.borrow_mut() { handle_notch_action(c, NotchAction::ToggleExpand); } }),
-                MENU_TOOLS => APP.with(|cell| { if let Some(ref mut c) = *cell.borrow_mut() { handle_notch_action(c, NotchAction::OpenQuickTools); } }),
-                MENU_OCR => APP.with(|cell| { if let Some(ref mut c) = *cell.borrow_mut() { handle_notch_action(c, NotchAction::LaunchOcr); } }),
+            let cmd = wparam.0 & 0xFFFF;
+            match cmd {
+                MENU_TOGGLE => APP.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut c) = *b {
+                            let _ = handle_notch_action(c, NotchAction::ToggleExpand);
+                        }
+                    }
+                }),
+                MENU_TOOLS => {
+                    let mut focus_change = None;
+                    APP.with(|cell| {
+                        if let Ok(mut b) = cell.try_borrow_mut() {
+                            if let Some(ref mut c) = *b {
+                                focus_change = handle_notch_action(c, NotchAction::OpenQuickTools);
+                            }
+                        }
+                    });
+                    if let Some(f) = focus_change {
+                        set_notch_keyboard_focusable(hwnd, f);
+                    }
+                }
+                MENU_OCR => APP.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut c) = *b {
+                            let _ = handle_notch_action(c, NotchAction::LaunchOcr);
+                        }
+                    }
+                }),
                 MENU_SETTINGS => open_settings_window(),
-                MENU_QUIT => { let _ = DestroyWindow(hwnd); }
+                MENU_QUIT => {
+                    let _ = DestroyWindow(hwnd);
+                }
                 _ => {}
             }
             return LRESULT(0);
@@ -1862,59 +2517,65 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
+/// Drops APP borrow before CreateWindowExW / ShowWindow to prevent re-entrant BorrowMutError in WM_SIZE/WM_PAINT.
 fn open_settings_window() {
-    APP.with(|cell| {
-        let mut borrow = cell.borrow_mut();
-        let Some(ref mut ctx) = *borrow else { return };
-        if !ctx.settings_hwnd.0.is_null() {
-            unsafe {
-                let _ = ShowWindow(ctx.settings_hwnd, SW_SHOW);
-                let _ = SetForegroundWindow(ctx.settings_hwnd);
-            }
-            return;
+    let existing: Option<(HWND, MonitorRect)> = APP.with(|cell| {
+        cell.try_borrow().ok().and_then(|b| {
+            b.as_ref().map(|ctx| (ctx.settings_hwnd, ctx.monitor))
+        })
+    });
+    let Some((cur_hwnd, monitor)) = existing else { return };
+
+    if !cur_hwnd.0.is_null() {
+        unsafe {
+            let _ = ShowWindow(cur_hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(cur_hwnd);
         }
-        let hinstance = unsafe { GetModuleHandleW(None).unwrap_or_default() };
-        let cls = services::to_wide_null("IntipSettingsGpuWindow");
-        let title = services::to_wide_null("Intip Settings");
-        if let Ok(shwnd) = unsafe {
-            CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP,
-                PCWSTR(cls.as_ptr()),
-                PCWSTR(title.as_ptr()),
-                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                760,
-                616,
-                None,
-                None,
-                hinstance,
-                None,
-            )
-        } {
-            apply_win11_window_chrome(shwnd);
-            let mut rc = RECT::default();
-            unsafe {
-                let _ = ShowWindow(shwnd, SW_SHOW);
-                let _ = GetClientRect(shwnd, &mut rc);
-            }
-            let dpi = unsafe { (GetDpiForWindow(shwnd).max(96) as f32) / 96.0 };
-            let cw = (rc.right - rc.left).max(100) as u32;
-            let ch = (rc.bottom - rc.top).max(100) as u32;
-            ctx.settings_hwnd = shwnd;
-            ctx.settings_focus = None;
-            ctx.settings_surf_size = (cw, ch, dpi);
-            ctx.settings_surf = WindowSwapSurface::new(&ctx.gfx, shwnd, cw, ch, dpi).ok();
-            if let Some(ref s) = ctx.settings_surf {
-                ctx.settings_hits = render_settings_window(
-                    s,
-                    &ctx.gfx,
-                    &ctx.state,
-                    ctx.settings_tab,
-                    ctx.settings_focus,
-                    cw as f32 / dpi,
-                    ch as f32 / dpi,
-                );
+        return;
+    }
+
+    let hinstance = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    let cls = services::to_wide_null("IntipSettingsGpuWindow");
+    let Ok(shwnd) = create_borderless_settings_window(&cls, hinstance, monitor) else {
+        return;
+    };
+
+    unsafe {
+        let _ = ShowWindow(shwnd, SW_SHOW);
+        let _ = SetForegroundWindow(shwnd);
+    }
+
+    let mut rc = RECT::default();
+    unsafe {
+        let _ = GetClientRect(shwnd, &mut rc);
+    }
+    let dpi = unsafe { (GetDpiForWindow(shwnd).max(96) as f32) / 96.0 };
+    let cw = (rc.right - rc.left).max(100) as u32;
+    let ch = (rc.bottom - rc.top).max(100) as u32;
+
+    APP.with(|cell| {
+        if let Ok(mut b) = cell.try_borrow_mut() {
+            if let Some(ref mut ctx) = *b {
+                ctx.settings_hwnd = shwnd;
+                ctx.settings_focus = None;
+                ctx.settings_scroll_y = 0.0;
+                ctx.settings_surf_size = (cw, ch, dpi);
+                ctx.settings_surf = WindowSwapSurface::new(&ctx.gfx, shwnd, cw, ch, dpi).ok();
+                if let Some(ref s) = ctx.settings_surf {
+                    let (hits, max_sc) = render_settings_window(
+                        s,
+                        &ctx.gfx,
+                        &ctx.state,
+                        ctx.settings_tab,
+                        ctx.settings_scroll_y,
+                        ctx.settings_widget_right,
+                        ctx.settings_focus,
+                        cw as f32 / dpi,
+                        ch as f32 / dpi,
+                    );
+                    ctx.settings_hits = hits;
+                    ctx.settings_max_scroll = max_sc;
+                }
             }
         }
     });
@@ -1922,42 +2583,91 @@ fn open_settings_window() {
 
 fn redraw_settings() {
     APP.with(|cell| {
-        if let Some(ref mut ctx) = *cell.borrow_mut() {
-            if let Some(ref s) = ctx.settings_surf {
-                let (cw, ch, dpi) = ctx.settings_surf_size;
-                ctx.settings_hits = render_settings_window(
-                    s,
-                    &ctx.gfx,
-                    &ctx.state,
-                    ctx.settings_tab,
-                    ctx.settings_focus,
-                    cw as f32 / dpi,
-                    ch as f32 / dpi,
-                );
+        if let Ok(mut b) = cell.try_borrow_mut() {
+            if let Some(ref mut ctx) = *b {
+                if let Some(ref s) = ctx.settings_surf {
+                    let (cw, ch, dpi) = ctx.settings_surf_size;
+                    let (hits, max_sc) = render_settings_window(
+                        s,
+                        &ctx.gfx,
+                        &ctx.state,
+                        ctx.settings_tab,
+                        ctx.settings_scroll_y,
+                        ctx.settings_widget_right,
+                        ctx.settings_focus,
+                        cw as f32 / dpi,
+                        ch as f32 / dpi,
+                    );
+                    ctx.settings_hits = hits;
+                    ctx.settings_max_scroll = max_sc;
+                }
             }
         }
     });
 }
 
-fn run_settings_action(ctx: &mut AppCtx, action: SettingsAction) -> bool {
+enum PostSettingsOutcome {
+    None,
+    CloseSettings,
+    QuitApp,
+    FocusNotchTools,
+}
+
+fn run_settings_action(ctx: &mut AppCtx, action: SettingsAction) -> PostSettingsOutcome {
     match action {
+        SettingsAction::CloseSettings => return PostSettingsOutcome::CloseSettings,
         SettingsAction::SelectTab(t) => {
             ctx.settings_tab = t;
+            ctx.settings_scroll_y = 0.0;
             ctx.settings_focus = None;
         }
-        SettingsAction::TestHud => show_hud_pill(ctx, "Alert: quiet by design"),
-        SettingsAction::LaunchOcr => handle_notch_action(ctx, NotchAction::LaunchOcr),
-        SettingsAction::DetectAutoLocation => {
-            let main_val = ctx.hwnd.0 as isize;
-            show_hud_pill(ctx, "Detecting Windows location...");
-            services::detect_auto_location_bg(move |res| {
-                if let Ok(mut g) = PENDING_LOCATION.get_or_init(|| Mutex::new(None)).lock() {
-                    *g = res;
+        SettingsAction::SetWidgetSlot(right) => {
+            ctx.settings_widget_right = right;
+        }
+        SettingsAction::SelectWidget(choice) => {
+            if ctx.settings_widget_right {
+                ctx.state.settings.right_widget = choice;
+            } else {
+                ctx.state.settings.left_widget = choice;
+            }
+            save_state(&ctx.state);
+            ctx.page_dirty = true;
+            sync_dirty_surfaces(ctx);
+        }
+        SettingsAction::OpenAskInNotch => {
+            let _ = handle_notch_action(ctx, NotchAction::OpenQuickTools);
+            return PostSettingsOutcome::FocusNotchTools;
+        }
+        SettingsAction::LaunchOcr => {
+            let _ = handle_notch_action(ctx, NotchAction::LaunchOcr);
+        }
+        SettingsAction::SetAutoLocation(auto) => {
+            ctx.state.settings.use_auto_location = auto;
+            save_state(&ctx.state);
+            if auto {
+                let main_val = ctx.hwnd.0 as isize;
+                show_hud_pill(ctx, "Detecting Windows location...");
+                services::detect_auto_location_bg(move |res| {
+                    if let Ok(mut g) = PENDING_LOCATION.get_or_init(|| Mutex::new(None)).lock() {
+                        *g = res;
+                    }
+                    unsafe {
+                        let _ = PostMessageW(HWND(main_val as *mut _), WM_LOCATION_UPDATED, WPARAM(0), LPARAM(0));
+                    }
+                });
+            }
+        }
+        SettingsAction::PasteGeminiKey => {
+            if let Some(clip) = services::read_clipboard_text() {
+                let key = clip.trim().to_string();
+                if key.len() >= 16 {
+                    ctx.state.settings.gemini_api_key = key;
+                    save_state(&ctx.state);
+                    show_hud_pill(ctx, "Gemini API key saved");
+                } else {
+                    show_hud_pill(ctx, "Clipboard key looks too short");
                 }
-                unsafe {
-                    let _ = PostMessageW(HWND(main_val as *mut _), WM_LOCATION_UPDATED, WPARAM(0), LPARAM(0));
-                }
-            });
+            }
         }
         SettingsAction::PasteIcalUrl => {
             if let Some(clip) = services::read_clipboard_text() {
@@ -1972,21 +2682,19 @@ fn run_settings_action(ctx: &mut AppCtx, action: SettingsAction) -> bool {
                 }
             }
         }
-        SettingsAction::QuitApp => return true,
+        SettingsAction::QuitApp => return PostSettingsOutcome::QuitApp,
         other => {
             if apply_settings_action(&mut ctx.state, &other) {
                 ctx.state.settings.ensure_valid_pages();
-                ctx.rt.show_lyrics_inline = ctx.state.settings.show_lyrics;
                 if !ctx.state.settings.enabled_pages.iter().any(|p| p.eq_ignore_ascii_case(&ctx.rt.active_page)) {
                     ctx.rt.active_page = ctx.state.settings.enabled_pages[0].clone();
                 }
                 sync_display_and_refresh(ctx);
                 ctx.comp.apply_backdrop_style(ctx.state.settings.frosted_glass, ctx.state.settings.glass_tint, &ctx.state.settings.theme_style);
-                let ck = compute_compact_kind(&ctx.state, &ctx.rt);
-                ctx.sm.set_compact_kind(ck);
-                ctx.comp.set_equalizer_playing(ctx.rt.is_playing, ck != CompactKind::Minimal);
+                sync_compact_kind_animated(ctx);
+                sync_lyrics_timer(ctx);
                 let ek = compute_expanded_kind(&ctx.state, &ctx.rt);
-                ctx.sm.morph_expanded(ek);
+                ctx.sm.morph_expanded(ek, false);
                 ctx.compact_dirty = true;
                 ctx.page_dirty = true;
                 ctx.blur_dirty = true;
@@ -1997,7 +2705,7 @@ fn run_settings_action(ctx: &mut AppCtx, action: SettingsAction) -> bool {
             }
         }
     }
-    false
+    PostSettingsOutcome::None
 }
 
 unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -2007,10 +2715,24 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM
             let ch = (((lparam.0 >> 16) & 0xFFFF) as u32).max(100);
             let dpi = (GetDpiForWindow(hwnd).max(96) as f32) / 96.0;
             APP.with(|cell| {
-                if let Some(ref mut ctx) = *cell.borrow_mut() {
-                    ctx.settings_surf_size = (cw, ch, dpi);
-                    if let Some(ref mut s) = ctx.settings_surf {
-                        let _ = s.resize(cw, ch, dpi);
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        ctx.settings_surf_size = (cw, ch, dpi);
+                        if let Some(ref mut s) = ctx.settings_surf {
+                            let _ = s.resize(cw, ch, dpi);
+                        }
+                    }
+                }
+            });
+            redraw_settings();
+            return LRESULT(0);
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as u16) as i16 as f32;
+            APP.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        ctx.settings_scroll_y = (ctx.settings_scroll_y - delta * 0.35).clamp(0.0, ctx.settings_max_scroll);
                     }
                 }
             });
@@ -2024,22 +2746,49 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM
             let dx = px / dpi;
             let dy = py / dpi;
 
-            let mut quit_app = false;
+            let mut outcome = PostSettingsOutcome::None;
+            let mut hit_found = false;
             APP.with(|cell| {
-                if let Some(ref mut ctx) = *cell.borrow_mut() {
-                    if let Some((idx, h)) = ctx.settings_hits.iter().enumerate().find(|(_, h)| h.contains(dx, dy)) {
-                        ctx.settings_focus = Some(idx);
-                        let action = h.action.clone();
-                        quit_app = run_settings_action(ctx, action);
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        if let Some((idx, h)) = ctx.settings_hits.iter().enumerate().find(|(_, h)| h.contains(dx, dy)) {
+                            hit_found = true;
+                            ctx.settings_focus = Some(idx);
+                            let action = h.action.clone();
+                            outcome = run_settings_action(ctx, action);
+                        }
                     }
                 }
             });
-            redraw_settings();
-            if quit_app {
-                let main_hwnd = MAIN_HWND.with(|h| *h.borrow());
-                let _ = DestroyWindow(hwnd);
-                if !main_hwnd.0.is_null() {
-                    let _ = DestroyWindow(main_hwnd);
+
+            if !hit_found && dy <= 52.0 {
+                let _ = ReleaseCapture();
+                let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION), LPARAM(0));
+                return LRESULT(0);
+            }
+
+            match outcome {
+                PostSettingsOutcome::CloseSettings => {
+                    let _ = DestroyWindow(hwnd);
+                    return LRESULT(0);
+                }
+                PostSettingsOutcome::QuitApp => {
+                    let main_hwnd = MAIN_HWND.with(|h| *h.borrow());
+                    let _ = DestroyWindow(hwnd);
+                    if !main_hwnd.0.is_null() {
+                        let _ = DestroyWindow(main_hwnd);
+                    }
+                    return LRESULT(0);
+                }
+                PostSettingsOutcome::FocusNotchTools => {
+                    let main_hwnd = MAIN_HWND.with(|h| *h.borrow());
+                    if !main_hwnd.0.is_null() {
+                        set_notch_keyboard_focusable(main_hwnd, true);
+                    }
+                    redraw_settings();
+                }
+                PostSettingsOutcome::None => {
+                    redraw_settings();
                 }
             }
             return LRESULT(0);
@@ -2053,13 +2802,15 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM
             if vk == 0x09 {
                 let shift = (GetKeyState(0x10) as u16 & 0x8000) != 0;
                 APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        let len = ctx.settings_hits.len();
-                        if len > 0 {
-                            ctx.settings_focus = Some(match ctx.settings_focus {
-                                None => if shift { len - 1 } else { 0 },
-                                Some(cur) => if shift { (cur + len - 1) % len } else { (cur + 1) % len },
-                            });
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            let len = ctx.settings_hits.len();
+                            if len > 0 {
+                                ctx.settings_focus = Some(match ctx.settings_focus {
+                                    None => if shift { len - 1 } else { 0 },
+                                    Some(cur) => if shift { (cur + len - 1) % len } else { (cur + 1) % len },
+                                });
+                            }
                         }
                     }
                 });
@@ -2067,24 +2818,31 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM
                 return LRESULT(0);
             }
             if vk == 0x0D || vk == 0x20 {
-                let mut quit_app = false;
+                let mut outcome = PostSettingsOutcome::None;
                 APP.with(|cell| {
-                    if let Some(ref mut ctx) = *cell.borrow_mut() {
-                        if let Some(fi) = ctx.settings_focus {
-                            if let Some(h) = ctx.settings_hits.get(fi) {
-                                let act = h.action.clone();
-                                quit_app = run_settings_action(ctx, act);
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(ref mut ctx) = *b {
+                            if let Some(fi) = ctx.settings_focus {
+                                if let Some(h) = ctx.settings_hits.get(fi) {
+                                    let act = h.action.clone();
+                                    outcome = run_settings_action(ctx, act);
+                                }
                             }
                         }
                     }
                 });
-                redraw_settings();
-                if quit_app {
-                    let main_hwnd = MAIN_HWND.with(|h| *h.borrow());
-                    let _ = DestroyWindow(hwnd);
-                    if !main_hwnd.0.is_null() {
-                        let _ = DestroyWindow(main_hwnd);
+                match outcome {
+                    PostSettingsOutcome::CloseSettings => {
+                        let _ = DestroyWindow(hwnd);
                     }
+                    PostSettingsOutcome::QuitApp => {
+                        let main_hwnd = MAIN_HWND.with(|h| *h.borrow());
+                        let _ = DestroyWindow(hwnd);
+                        if !main_hwnd.0.is_null() {
+                            let _ = DestroyWindow(main_hwnd);
+                        }
+                    }
+                    _ => redraw_settings(),
                 }
                 return LRESULT(0);
             }
@@ -2099,10 +2857,12 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM
         }
         WM_DESTROY => {
             APP.with(|cell| {
-                if let Some(ref mut ctx) = *cell.borrow_mut() {
-                    ctx.settings_surf = None;
-                    ctx.settings_hwnd = HWND::default();
-                    ctx.settings_focus = None;
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        ctx.settings_surf = None;
+                        ctx.settings_hwnd = HWND::default();
+                        ctx.settings_focus = None;
+                    }
                 }
             });
             return LRESULT(0);
@@ -2142,9 +2902,9 @@ unsafe fn remove_tray_icon(hwnd: HWND) {
 unsafe fn show_tray_menu(hwnd: HWND) {
     if let Ok(menu) = CreatePopupMenu() {
         let m1 = services::to_wide_null("Open / Close Notch");
-        let m2 = services::to_wide_null("Quick Tools (Ctrl+Alt+Space)");
+        let m2 = services::to_wide_null("Ask Intip (Ctrl+Alt+Space)");
         let m3 = services::to_wide_null("Smart Screen OCR (Ctrl+Alt+T)");
-        let m4 = services::to_wide_null("Settings…");
+        let m4 = services::to_wide_null("Settings...");
         let m5 = services::to_wide_null("Quit Intip");
         let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE, PCWSTR(m1.as_ptr()));
         let _ = AppendMenuW(menu, MF_STRING, MENU_TOOLS, PCWSTR(m2.as_ptr()));

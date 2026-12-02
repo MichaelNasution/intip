@@ -15,10 +15,11 @@ use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetClassNameW, GetForegroundWindow, GetWindowRect, SetWindowPos,
-    ShowWindow, EVENT_SYSTEM_FOREGROUND, HWND_BOTTOM, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, EVENT_SYSTEM_FOREGROUND,
+    GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_POPUP,
 };
 
 pub const SHADOW_PAD_DIP: f32 = 24.0;
@@ -271,6 +272,66 @@ pub fn ensure_topmost(hwnd: HWND) {
     unsafe {
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
     }
+}
+
+pub fn set_notch_keyboard_focusable(hwnd: HWND, focusable: bool) {
+    unsafe {
+        let cur = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let next = if focusable {
+            cur & !(WS_EX_NOACTIVATE.0 as isize)
+        } else {
+            cur | (WS_EX_NOACTIVATE.0 as isize)
+        };
+        if next != cur {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE,
+            );
+        }
+        if focusable {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+pub fn create_borderless_settings_window(
+    class_name: &[u16],
+    hinstance: windows::Win32::Foundation::HMODULE,
+    monitor: MonitorRect,
+) -> Result<HWND> {
+    let title: Vec<u16> = "Intip Settings\0".encode_utf16().collect();
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP,
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_POPUP | WS_MINIMIZEBOX,
+            monitor.left + 120,
+            monitor.top + 80,
+            720,
+            620,
+            None,
+            None,
+            hinstance,
+            None,
+        )?
+    };
+    let dpi = unsafe { (GetDpiForWindow(hwnd).max(96) as f32) / 96.0 };
+    let px_w = (720.0 * dpi).round() as i32;
+    let px_h = (620.0 * dpi).round() as i32;
+    let x = monitor.left + (monitor.width() - px_w) / 2;
+    let y = monitor.top + (monitor.height() - px_h) / 2;
+    unsafe {
+        let _ = SetWindowPos(hwnd, HWND::default(), x, y, px_w, px_h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    apply_win11_window_chrome(hwnd);
+    Ok(hwnd)
 }
 
 pub fn install_foreground_hook(

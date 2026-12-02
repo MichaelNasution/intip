@@ -34,6 +34,7 @@ pub enum CompactKind {
     Minimal,
     Idle,
     Media,
+    Lyrics,
     Hud,
 }
 
@@ -56,15 +57,21 @@ pub const GEOM_CLOSED: NotchGeom = NotchGeom {
     ear: 16.0,
 };
 pub const GEOM_COMPACT_MEDIA: NotchGeom = NotchGeom {
-    w: mechanics::ACTIVE_PILL_W,
+    w: mechanics::COMPACT_MEDIA_W,
     h: mechanics::CLOSED_PILL_H,
-    radius: 15.0,
+    radius: mechanics::COMPACT_RADIUS,
+    ear: 16.0,
+};
+pub const GEOM_COMPACT_LYRICS: NotchGeom = NotchGeom {
+    w: mechanics::COMPACT_LYRICS_W,
+    h: mechanics::CLOSED_PILL_H,
+    radius: mechanics::COMPACT_RADIUS,
     ear: 16.0,
 };
 pub const GEOM_COMPACT_HUD: NotchGeom = NotchGeom {
-    w: 310.0,
+    w: 290.0,
     h: 36.0,
-    radius: 16.0,
+    radius: 15.0,
     ear: 16.0,
 };
 pub const GEOM_EXPANDED_STANDARD: NotchGeom = NotchGeom {
@@ -85,7 +92,17 @@ pub fn compact_geom(kind: CompactKind) -> NotchGeom {
         CompactKind::Minimal => GEOM_MINIMAL,
         CompactKind::Idle => GEOM_CLOSED,
         CompactKind::Media => GEOM_COMPACT_MEDIA,
+        CompactKind::Lyrics => GEOM_COMPACT_LYRICS,
         CompactKind::Hud => GEOM_COMPACT_HUD,
+    }
+}
+
+pub fn compact_lyrics_geom(text_width_dip: f32) -> NotchGeom {
+    NotchGeom {
+        w: (text_width_dip + 56.0).clamp(260.0, mechanics::COMPACT_LYRICS_MAX_W),
+        h: mechanics::CLOSED_PILL_H,
+        radius: mechanics::COMPACT_RADIUS,
+        ear: 16.0,
     }
 }
 
@@ -107,6 +124,7 @@ mod tests {
         assert_eq!(GEOM_CLOSED.w, 160.0);
         assert_eq!(GEOM_CLOSED.h, 34.0);
         assert_eq!(GEOM_CLOSED.radius, 14.0);
+        assert_eq!(GEOM_COMPACT_MEDIA.w, 204.0);
         assert_eq!(GEOM_EXPANDED_STANDARD.w, 400.0);
         assert_eq!(GEOM_EXPANDED_STANDARD.h, 180.0);
         assert_eq!(GEOM_EXPANDED_LYRICS.w, 520.0);

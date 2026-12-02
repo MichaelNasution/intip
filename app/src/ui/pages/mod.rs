@@ -16,13 +16,22 @@ use std::sync::Arc;
 use std::time::Instant;
 
 #[derive(Debug, Clone)]
+pub enum HudKind {
+    Text(String),
+    Volume { pct: i32, muted: bool },
+    Toggle { icon: &'static str, label: String, on: bool },
+    Notification { app: String, title: String, body: String },
+}
+
+#[derive(Debug, Clone)]
 pub enum NotchAction {
     ToggleExpand,
-    TogglePin,
     OpenSettings,
     OpenQuickTools,
     LaunchOcr,
     SelectPage(String),
+    PrevPage,
+    NextPage,
     MediaPrev,
     MediaPlayPause,
     MediaNext,
@@ -39,7 +48,13 @@ pub enum NotchAction {
     WaterSub,
     TodoToggle(usize),
     TodoDelete(usize),
+    TodoStartAdd,
+    TodoCancelAdd,
     TodoAddQuick,
+    TodoToggleEdit,
+    TodoToggleDaily,
+    TodoToggleCalendar,
+    TodoFocusInput,
     ShelfTabFiles,
     ShelfTabClipboard,
     ShelfClear,
@@ -53,6 +68,7 @@ pub enum NotchAction {
     ToolsPreset(String),
     ToolsTranslate,
     ToolsCopyResult,
+    ToolsFocusInput,
     CalendarAddQuick,
     CalendarSyncIcs,
 }
@@ -78,6 +94,7 @@ pub struct NotchRuntime {
     pub show_volume_popover: bool,
     pub shelf_tab_clipboard: bool,
     pub dots_hovered: bool,
+    pub dots_hover_t: f32,
     pub hover_x: f32,
     pub hover_y: f32,
     pub is_playing: bool,
@@ -101,10 +118,16 @@ pub struct NotchRuntime {
     pub pomo_remaining_sec: u32,
     pub pomo_total_sec: u32,
     pub pomo_running: bool,
-    pub hud_message: Option<String>,
+    pub hud_message: Option<HudKind>,
     pub tools_input: String,
     pub tools_result: String,
+    pub ask_loading: bool,
     pub todo_draft: String,
+    pub todo_draft_time: String,
+    pub todo_draft_daily: bool,
+    pub todo_adding: bool,
+    pub todo_editing: bool,
+    pub todo_show_calendar: bool,
     pub is_pinned: bool,
 }
 
@@ -119,30 +142,35 @@ impl NotchRuntime {
         let work_sec = state.settings.pomodoro_work_min.max(1) * 60;
         let preview_lyrics = if is_screenshot_mode {
             vec![
-                LyricLine { time_sec: 18.0, text: "City lights blur along the skyline".into() },
-                LyricLine { time_sec: 63.0, text: "Hold the rhythm as the night slows down".into() },
-                LyricLine { time_sec: 72.0, text: "Every quiet note stays suspended here".into() },
+                LyricLine { time_sec: 18.0, text: "I've exposed your lies, baby".into() },
+                LyricLine { time_sec: 63.0, text: "The underneath's no big surprise".into() },
+                LyricLine { time_sec: 72.0, text: "My plug in baby crucifies my enemies".into() },
             ]
         } else {
             Vec::new()
         };
         Self {
             active_page: first_page,
-            show_lyrics_inline: state.settings.show_lyrics,
+            show_lyrics_inline: if is_screenshot_mode {
+                true
+            } else {
+                state.settings.show_lyrics && state.settings.lyrics_inline_enabled
+            },
             show_volume_popover: false,
             shelf_tab_clipboard: false,
             dots_hovered: false,
+            dots_hover_t: 0.0,
             hover_x: -100.0,
             hover_y: -100.0,
             is_playing: is_screenshot_mode,
             has_media_session: is_screenshot_mode,
             track_title: if is_screenshot_mode {
-                "Midnight Lo-Fi".into()
+                "Plug in Baby".into()
             } else {
-                "No media playing".into()
+                "Not Playing".into()
             },
             track_artist: if is_screenshot_mode {
-                "Ambient Studio".into()
+                "Muse - Origin of Symmetry".into()
             } else {
                 "Play audio in any app".into()
             },
@@ -151,8 +179,8 @@ impl NotchRuntime {
             } else {
                 String::new()
             },
-            track_pos_sec: if is_screenshot_mode { 63.0 } else { 0.0 },
-            track_duration_sec: if is_screenshot_mode { 237.0 } else { 0.0 },
+            track_pos_sec: if is_screenshot_mode { 3.0 } else { 0.0 },
+            track_duration_sec: if is_screenshot_mode { 218.0 } else { 0.0 },
             track_pos_updated: Instant::now(),
             scrub_preview_ratio: None,
             album_art_bgra: None,
@@ -180,9 +208,15 @@ impl NotchRuntime {
             tools_result: if is_screenshot_mode {
                 "100 USD = 1620500.00 IDR".into()
             } else {
-                "Type an expression, unit, FX, or text to translate".into()
+                "Math, units, FX, translation, or Ask Gemini...".into()
             },
+            ask_loading: false,
             todo_draft: String::new(),
+            todo_draft_time: "09:00-10:00".into(),
+            todo_draft_daily: false,
+            todo_adding: false,
+            todo_editing: false,
+            todo_show_calendar: false,
             is_pinned: is_screenshot_mode,
         }
     }
@@ -198,6 +232,14 @@ impl NotchRuntime {
         } else {
             self.track_pos_sec
         }
+    }
+
+    pub fn active_lyric_text(&self) -> Option<&str> {
+        if self.lyrics.is_empty() {
+            return None;
+        }
+        let idx = self.lyric_index.min(self.lyrics.len().saturating_sub(1));
+        Some(self.lyrics[idx].text.as_str())
     }
 }
 

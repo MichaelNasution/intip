@@ -6,7 +6,7 @@ pub fn draw(canvas: &D2dCanvas<'_>, rt: &NotchRuntime, x: f32, y: f32, w: f32, h
     canvas.fill_rounded_rect(x, y + 2.0, w - 122.0, 26.0, 8.0, rgba(255, 255, 255, 0.07));
     canvas.draw_rounded_rect(x, y + 2.0, w - 122.0, 26.0, 8.0, 1.0, rgba(255, 255, 255, 0.14));
     let inp = if rt.tools_input.is_empty() {
-        "Math, $100 to IDR, 10 km to mi..."
+        "Math, $100 to IDR, 10 km to mi, or ask Gemini..."
     } else {
         rt.tools_input.as_str()
     };
@@ -22,6 +22,7 @@ pub fn draw(canvas: &D2dCanvas<'_>, rt: &NotchRuntime, x: f32, y: f32, w: f32, h
         false,
         if rt.tools_input.is_empty() { ThemeTokens::text_muted() } else { ThemeTokens::text_primary() },
     );
+    hits.push(HitRegion { x, y: y + 2.0, w: w - 122.0, h: 26.0, action: NotchAction::ToolsFocusInput });
 
     canvas.fill_rounded_rect(x + w - 116.0, y + 2.0, 66.0, 26.0, 8.0, ThemeTokens::pill_bg());
     canvas.draw_text("Translate", x + w - 116.0, y + 2.0, 66.0, 26.0, ThemeTokens::FONT_XS, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_primary());
@@ -34,7 +35,15 @@ pub fn draw(canvas: &D2dCanvas<'_>, rt: &NotchRuntime, x: f32, y: f32, w: f32, h
     let cy = y + 34.0;
     let ch = (h - 40.0).max(58.0);
     canvas.fill_rounded_rect(x, cy, w, ch, ThemeTokens::RADIUS_MD, ThemeTokens::card_bg());
-    canvas.draw_rounded_rect(x, cy, w, ch, ThemeTokens::RADIUS_MD, 1.0, ThemeTokens::card_border());
+    canvas.draw_rounded_rect(
+        x,
+        cy,
+        w,
+        ch,
+        ThemeTokens::RADIUS_MD,
+        1.0,
+        if rt.ask_loading { ThemeTokens::accent_blue() } else { ThemeTokens::card_border() },
+    );
     canvas.draw_text(&rt.tools_result, x + 12.0, cy + 8.0, w - 24.0, 26.0, ThemeTokens::FONT_BASE + 1.0, FontWeight::SemiBold, TextAlign::Left, true, ThemeTokens::text_primary());
 
     let py = cy + ch - 24.0;

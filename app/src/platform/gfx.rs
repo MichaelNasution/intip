@@ -16,11 +16,11 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     CLSID_D2D1GaussianBlur, D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext,
     ID2D1Factory1, ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RadialGradientBrush,
-    ID2D1SolidColorBrush, ID2D1StrokeStyle1, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
-    D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_OPTIONS, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_BITMAP_OPTIONS_TARGET,
-    D2D1_BITMAP_PROPERTIES1,
-    D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_CAP_STYLE_ROUND,
-    D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, D2D1_COLOR_SPACE_SRGB,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle1, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
+    D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_OPTIONS,
+    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_BITMAP_OPTIONS_TARGET,
+    D2D1_BITMAP_PROPERTIES1, D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_CAP_STYLE_ROUND,
+    D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, D2D1_COLOR_SPACE_SRGB, D2D1_DASH_STYLE_DASH,
     D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
     D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_LINEAR,
@@ -45,7 +45,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -98,6 +98,7 @@ pub struct GfxDevice {
     pub dwrite: IDWriteFactory,
     pub wic: IWICImagingFactory,
     pub round_stroke: ID2D1StrokeStyle1,
+    pub dashed_stroke: ID2D1StrokeStyle1,
 }
 
 impl GfxDevice {
@@ -121,6 +122,14 @@ impl GfxDevice {
             ..Default::default()
         };
         let round_stroke = unsafe { d2d_factory.CreateStrokeStyle(&stroke_props, None)? };
+        let dash_props = D2D1_STROKE_STYLE_PROPERTIES1 {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            dashCap: D2D1_CAP_STYLE_ROUND,
+            dashStyle: D2D1_DASH_STYLE_DASH,
+            ..Default::default()
+        };
+        let dashed_stroke = unsafe { d2d_factory.CreateStrokeStyle(&dash_props, None)? };
 
         Ok(Self {
             d3d_device,
@@ -131,6 +140,7 @@ impl GfxDevice {
             dwrite,
             wic,
             round_stroke,
+            dashed_stroke,
         })
     }
 
@@ -178,6 +188,7 @@ impl GfxDevice {
             factory: &self.d2d_factory,
             dwrite: &self.dwrite,
             round_stroke: &self.round_stroke,
+            dashed_stroke: &self.dashed_stroke,
         };
         let res = f(&canvas);
         unsafe {
@@ -229,6 +240,7 @@ impl GfxDevice {
             factory: &self.d2d_factory,
             dwrite: &self.dwrite,
             round_stroke: &self.round_stroke,
+            dashed_stroke: &self.dashed_stroke,
         };
         f(&canvas);
         unsafe {
@@ -320,6 +332,7 @@ impl GfxDevice {
             factory: &self.d2d_factory,
             dwrite: &self.dwrite,
             round_stroke: &self.round_stroke,
+            dashed_stroke: &self.dashed_stroke,
         };
         f(&canvas);
         unsafe {
@@ -474,6 +487,7 @@ impl WindowSwapSurface {
             factory: &gfx.d2d_factory,
             dwrite: &gfx.dwrite,
             round_stroke: &gfx.round_stroke,
+            dashed_stroke: &gfx.dashed_stroke,
         };
         let res = f(&canvas);
         unsafe {
@@ -622,6 +636,7 @@ pub struct D2dCanvas<'a> {
     pub factory: &'a ID2D1Factory1,
     pub dwrite: &'a IDWriteFactory,
     pub round_stroke: &'a ID2D1StrokeStyle1,
+    pub dashed_stroke: &'a ID2D1StrokeStyle1,
 }
 
 impl<'a> D2dCanvas<'a> {
@@ -641,6 +656,38 @@ impl<'a> D2dCanvas<'a> {
             let rr = D2D1_ROUNDED_RECT { rect: rect_f(x, y, w, h), radiusX: radius, radiusY: radius };
             unsafe { self.ctx.DrawRoundedRectangle(&rr, &b, stroke, None); }
         }
+    }
+
+    pub fn draw_dashed_rounded_rect(&self, x: f32, y: f32, w: f32, h: f32, radius: f32, stroke: f32, color: D2D1_COLOR_F) {
+        if let Ok(b) = self.brush(color) {
+            let rr = D2D1_ROUNDED_RECT { rect: rect_f(x, y, w, h), radiusX: radius, radiusY: radius };
+            unsafe { self.ctx.DrawRoundedRectangle(&rr, &b, stroke, self.dashed_stroke); }
+        }
+    }
+
+    pub fn with_rect_clip<F: FnOnce()>(&self, x: f32, y: f32, w: f32, h: f32, f: F) {
+        let rc = rect_f(x, y, w, h);
+        unsafe {
+            self.ctx.PushAxisAlignedClip(&rc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+        f();
+        unsafe {
+            self.ctx.PopAxisAlignedClip();
+        }
+    }
+
+    pub fn draw_bottom_ambient_glow(&self, x: f32, y: f32, w: f32, h: f32, r: u8, g: u8, b: u8, alpha: f32) {
+        let top_y = y + h * 0.25;
+        self.fill_gradient_rounded_rect(
+            x,
+            top_y,
+            w,
+            (y + h) - top_y,
+            0.0,
+            rgba(r, g, b, 0.0),
+            rgba(r, g, b, alpha),
+            true,
+        );
     }
 
     pub fn fill_gradient_rounded_rect(
@@ -923,6 +970,59 @@ impl<'a> D2dCanvas<'a> {
             false,
             color,
         );
+    }
+
+    pub fn measure_text_width(&self, text: &str, size: f32, weight: FontWeight) -> f32 {
+        let family: Vec<u16> = crate::ui::theme::ThemeTokens::FONT_UI
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let locale: Vec<u16> = "en-US\0".encode_utf16().collect();
+        let dw_weight = match weight {
+            FontWeight::Normal => DWRITE_FONT_WEIGHT_NORMAL,
+            FontWeight::SemiBold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            FontWeight::Bold => DWRITE_FONT_WEIGHT_BOLD,
+        };
+        unsafe {
+            if let Ok(fmt) = self.dwrite.CreateTextFormat(
+                PCWSTR(family.as_ptr()),
+                None,
+                dw_weight,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                PCWSTR(locale.as_ptr()),
+            ) {
+                let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                let wide: Vec<u16> = text.encode_utf16().collect();
+                if let Ok(layout) = self.dwrite.CreateTextLayout(&wide, &fmt, 2000.0, 100.0) {
+                    let mut metrics = DWRITE_TEXT_METRICS::default();
+                    if layout.GetMetrics(&mut metrics).is_ok() {
+                        return metrics.widthIncludingTrailingWhitespace;
+                    }
+                }
+            }
+        }
+        (text.len() as f32) * size * 0.54
+    }
+
+    pub fn draw_strikethrough_text(
+        &self,
+        text: &str,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        size: f32,
+        weight: FontWeight,
+        color: D2D1_COLOR_F,
+    ) {
+        self.draw_text(text, x, y, w, h, size, weight, TextAlign::Left, false, color);
+        let tw = self.measure_text_width(text, size, weight).min(w);
+        if tw > 1.0 {
+            let cy = y + h * 0.5 + 0.5;
+            self.draw_line(x, cy, x + tw, cy, 1.0, color);
+        }
     }
 
     pub fn draw_text(

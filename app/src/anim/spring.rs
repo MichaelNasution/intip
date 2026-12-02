@@ -41,12 +41,23 @@ impl Spring {
 
     /// Semi-implicit Euler matching 0x14005dcc8 with fixed-max substep for refresh-rate invariance.
     /// Returns `true` once settled.
-    pub fn step(&mut self, mut dt: f32, p: SpringParams, fast: bool) -> bool {
+    pub fn step(&mut self, dt: f32, p: SpringParams, fast: bool) -> bool {
+        self.step_scaled_tol(dt, p, fast, POS_EPS, VEL_EPS)
+    }
+
+    pub fn step_scaled_tol(
+        &mut self,
+        mut dt: f32,
+        p: SpringParams,
+        fast: bool,
+        pos_eps: f32,
+        vel_eps: f32,
+    ) -> bool {
         if fast {
             dt *= FAST_MULT;
         }
         if dt <= 0.0 {
-            return self.is_settled();
+            return (self.pos - self.target).abs() < pos_eps && self.vel.abs() < vel_eps;
         }
         let n = (dt / MAX_SUBSTEP).ceil().max(1.0) as u32;
         let h = dt / n as f32;
@@ -55,7 +66,7 @@ impl Spring {
             self.vel += a * h;
             self.pos += self.vel * h;
         }
-        if self.is_settled() {
+        if (self.pos - self.target).abs() < pos_eps && self.vel.abs() < vel_eps {
             self.pos = self.target;
             self.vel = 0.0;
             true
