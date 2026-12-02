@@ -56,6 +56,37 @@ pub fn draw_compact_surface(
                     ThemeTokens::text_secondary(),
                 );
             }
+            HudKind::Brightness { pct } => {
+                canvas.draw_fluent_icon(
+                    icons::TODAY,
+                    x0 + 14.0,
+                    y0,
+                    20.0,
+                    pill_h,
+                    12.0,
+                    ThemeTokens::accent_amber(),
+                );
+                let bx = x0 + 40.0;
+                let bw = (pill_w - 86.0).max(60.0);
+                let cy = y0 + pill_h * 0.5;
+                canvas.fill_rounded_rect(bx, cy - 2.0, bw, 4.0, 2.0, rgba(255, 255, 255, 0.22));
+                let fill_w = bw * ((*pct as f32) / 100.0).clamp(0.0, 1.0);
+                if fill_w > 1.0 {
+                    canvas.fill_rounded_rect(bx, cy - 2.0, fill_w, 4.0, 2.0, ThemeTokens::accent_amber());
+                }
+                canvas.draw_text(
+                    &format!("{pct}%"),
+                    x0 + pill_w - 42.0,
+                    y0,
+                    30.0,
+                    pill_h,
+                    ThemeTokens::FONT_XS,
+                    FontWeight::SemiBold,
+                    TextAlign::Right,
+                    false,
+                    ThemeTokens::text_secondary(),
+                );
+            }
             HudKind::Toggle { icon, label, on } => {
                 canvas.draw_fluent_icon(
                     icon,
@@ -249,7 +280,7 @@ pub fn draw_expanded_surface_at(
         }
     }
 
-    if s.frosted_glass {
+    if s.frosted_glass && s.notch_style == "Floating" {
         canvas.fill_gradient_rounded_rect(
             ox + 1.0,
             1.0,
@@ -409,7 +440,7 @@ pub fn draw_expanded_surface_at(
         "Shelf" => pages::shelf::draw(canvas, state, rt, stage_x, stage_y, stage_w, stage_h, &mut hits),
         "Today" => pages::today::draw(canvas, state, stage_x, stage_y, stage_w, stage_h),
         "Widgets" => pages::widgets::draw(canvas, state, stage_x, stage_y, stage_w, stage_h),
-        "Calendar" => pages::calendar::draw(canvas, state, stage_x, stage_y, stage_w, stage_h, &mut hits),
+        "Calendar" => pages::calendar::draw(canvas, state, rt, stage_x, stage_y, stage_w, stage_h, &mut hits),
         "Prayer" => pages::prayer::draw(canvas, state, stage_x, stage_y, stage_w, stage_h),
         "Tools" => pages::tools::draw(canvas, rt, stage_x, stage_y, stage_w, stage_h, &mut hits),
         _ => pages::music::draw(canvas, state, rt, stage_x, stage_y, stage_w, stage_h, &mut hits),
@@ -453,6 +484,15 @@ pub fn draw_expanded_surface_at(
     if !lyrics_split || rt.dots_hover_t > 0.02 {
         draw_page_dots(canvas, state, rt, page_id, ox, dots_y, surf_w, dots_h, &mut hits);
     }
+
+    // Header fallback hit region goes LAST so page top-right toggles (Shelf, Clear, < Tasks) always win hit-testing
+    hits.push(HitRegion {
+        x: ox + 12.0,
+        y: 0.0,
+        w: surf_w - 24.0,
+        h: if lyrics_split { 14.0 } else { bar_h },
+        action: NotchAction::ToggleExpand,
+    });
 
     hits
 }
@@ -704,5 +744,144 @@ fn draw_static_equalizer(canvas: &D2dCanvas<'_>, x: f32, cy: f32, playing: bool)
             1.0,
             rgba(241, 245, 249, if playing { 0.94 } else { 0.72 }),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ClipboardEntry, TodoItem};
+    use crate::platform::gfx::GfxDevice;
+    use windows::Foundation::Numerics::Matrix3x2;
+    use windows::Win32::Graphics::Direct2D::Common::{
+        D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_SIZE_U,
+    };
+    use windows::Win32::Graphics::Direct2D::{
+        D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+
+    fn eval_page_hits(state: &AppState, rt: &NotchRuntime, page_id: &str, w: f32, h: f32) -> Vec<HitRegion> {
+        unsafe {
+            let _ = windows::Win32::System::WinRT::RoInitialize(
+                windows::Win32::System::WinRT::RO_INIT_SINGLETHREADED,
+            );
+        }
+        let gfx = GfxDevice::new().expect("GfxDevice");
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            ..Default::default()
+        };
+        let bmp = unsafe {
+            gfx.offscreen_ctx
+                .CreateBitmap(D2D_SIZE_U { width: 520, height: 202 }, None, 0, &props)
+                .unwrap()
+        };
+        unsafe {
+            gfx.offscreen_ctx.SetTarget(&bmp);
+            gfx.offscreen_ctx.SetDpi(96.0, 96.0);
+            gfx.offscreen_ctx.BeginDraw();
+            gfx.offscreen_ctx.SetTransform(&Matrix3x2::identity());
+            gfx.offscreen_ctx.Clear(Some(&rgba(0, 0, 0, 1.0)));
+        }
+        let canvas = D2dCanvas {
+            ctx: &gfx.offscreen_ctx,
+            factory: &gfx.d2d_factory,
+            dwrite: &gfx.dwrite,
+            round_stroke: &gfx.round_stroke,
+            dashed_stroke: &gfx.dashed_stroke,
+        };
+        let ox = (520.0 - w) * 0.5;
+        let hits = draw_expanded_surface_at(&canvas, state, rt, page_id, ox, w, h, false);
+        unsafe {
+            let _ = gfx.offscreen_ctx.EndDraw(None, None);
+            gfx.offscreen_ctx.SetTarget(None);
+        }
+        hits
+    }
+
+    #[test]
+    fn expanded_pages_hit_regions_valid_and_cause_effect_honest() {
+        let mut st = AppState::default();
+        st.settings.enabled_pages = vec!["Music".into(), "Shelf".into(), "Todo".into()];
+        let mut rt = NotchRuntime::new(&st, false);
+
+        // 1. Idle Music: NO MediaScrub when has_media_session == false; header ToggleExpand MUST exist
+        let idle_hits = eval_page_hits(&st, &rt, "Music", 400.0, 180.0);
+        assert!(
+            !idle_hits.iter().any(|h| matches!(h.action, NotchAction::MediaScrub { .. })),
+            "MediaScrub must not be clickable when nothing is playing"
+        );
+        assert!(
+            idle_hits.iter().any(|h| matches!(h.action, NotchAction::ToggleExpand) && h.y < 30.0),
+            "Header ToggleExpand hit region must exist so Click mode can close notch"
+        );
+        for h in &idle_hits {
+            if matches!(
+                h.action,
+                NotchAction::ToggleLyrics
+                    | NotchAction::MediaPrev
+                    | NotchAction::MediaPlayPause
+                    | NotchAction::MediaNext
+                    | NotchAction::ToggleVolumePopover
+            ) {
+                assert!(h.y + h.h <= 152.0, "Music control collides with dots hover strip: {h:?}");
+            }
+        }
+
+        // 2. When show_lyrics is false in Settings, ToggleLyrics hit must NOT be emitted
+        st.settings.show_lyrics = false;
+        let no_lyr_hits = eval_page_hits(&st, &rt, "Music", 400.0, 180.0);
+        assert!(!no_lyr_hits.iter().any(|h| matches!(h.action, NotchAction::ToggleLyrics)));
+
+        // 3. Shelf: top-right Files/Clipboard toggles must precede ToggleExpand fallback,
+        //    and ClipClear must not appear when all clipboard items are pinned
+        st.settings.show_lyrics = true;
+        rt.shelf_tab_clipboard = true;
+        st.clipboard_history = vec![ClipboardEntry {
+            text: "pinned".into(),
+            time_label: "10:00".into(),
+            is_pinned: true,
+        }];
+        let shelf_hits = eval_page_hits(&st, &rt, "Shelf", 400.0, 180.0);
+        let tab_pos = shelf_hits.iter().position(|h| matches!(h.action, NotchAction::ShelfTabFiles)).unwrap();
+        let hdr_pos = shelf_hits.iter().position(|h| matches!(h.action, NotchAction::ToggleExpand)).unwrap();
+        assert!(tab_pos < hdr_pos, "ShelfTabFiles must come before ToggleExpand fallback");
+        assert!(
+            !shelf_hits.iter().any(|h| matches!(h.action, NotchAction::ClipClear)),
+            "ClipClear must be hidden when only pinned items exist"
+        );
+
+        // 4. Todo Calendar mode: < Tasks button must not overlap Sync .ics or + Event or left card
+        rt.todo_show_calendar = true;
+        let cal_hits = eval_page_hits(&st, &rt, "Todo", 400.0, 180.0);
+        let back = cal_hits.iter().find(|h| matches!(h.action, NotchAction::TodoToggleCalendar)).unwrap();
+        for other in cal_hits.iter().filter(|h| matches!(h.action, NotchAction::CalendarSyncIcs | NotchAction::CalendarAddQuick)) {
+            let ix = (back.x + back.w).min(other.x + other.w) - back.x.max(other.x);
+            let iy = (back.y + back.h).min(other.y + other.h) - back.y.max(other.y);
+            assert!(ix <= 0.0 || iy <= 0.0, "< Tasks overlaps calendar button: {back:?} vs {other:?}");
+        }
+        assert!(back.y < 32.0, "< Tasks should sit in top header row, not over bottom card: {back:?}");
+
+        // 5. Todo add mode & pagination with 3+ todos
+        rt.todo_show_calendar = false;
+        rt.todo_adding = true;
+        let add_hits = eval_page_hits(&st, &rt, "Todo", 400.0, 180.0);
+        assert!(add_hits.iter().any(|h| matches!(h.action, NotchAction::TodoCycleTime)));
+
+        rt.todo_adding = false;
+        st.todos = vec![
+            TodoItem { title: "a".into(), is_done: false, time_label: "09:00".into(), is_daily: false },
+            TodoItem { title: "b".into(), is_done: false, time_label: "10:00".into(), is_daily: false },
+            TodoItem { title: "c".into(), is_done: false, time_label: "11:00".into(), is_daily: false },
+        ];
+        let pag_hits = eval_page_hits(&st, &rt, "Todo", 400.0, 180.0);
+        assert!(pag_hits.iter().any(|h| matches!(h.action, NotchAction::TodoPageNext)));
     }
 }

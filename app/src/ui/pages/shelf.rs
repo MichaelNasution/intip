@@ -50,12 +50,12 @@ pub fn draw(
     );
     hits.push(HitRegion { x: tog_x + 28.0, y: tog_y, w: 28.0, h: tog_h, action: NotchAction::ShelfTabClipboard });
 
-    let has_items = if files_active {
+    let can_clear = if files_active {
         !state.shelf.is_empty()
     } else {
-        !state.clipboard_history.is_empty()
+        state.clipboard_history.iter().any(|c| !c.is_pinned)
     };
-    if has_items {
+    if can_clear {
         let cx = tog_x - 46.0;
         let hov = hit_hover(rt, cx, tog_y, 40.0, tog_h);
         canvas.fill_rounded_rect(cx, tog_y + 1.0, 40.0, 20.0, 7.0, rgba(255, 255, 255, if hov { 0.14 } else { 0.07 }));
@@ -104,14 +104,19 @@ pub fn draw(
         } else {
             let mut ry = by;
             for (idx, item) in state.shelf.iter().take(3).enumerate() {
-                canvas.fill_rounded_rect(x, ry, w, 28.0, ThemeTokens::RADIUS_SM + 2.0, rgba(255, 255, 255, 0.06));
+                let row_hov = hit_hover(rt, x, ry, w - 28.0, 28.0);
+                let rm_hov = hit_hover(rt, x + w - 26.0, ry, 24.0, 28.0);
+                canvas.fill_rounded_rect(x, ry, w, 28.0, ThemeTokens::RADIUS_SM + 2.0, rgba(255, 255, 255, if row_hov { 0.10 } else { 0.06 }));
                 canvas.fill_rounded_rect(x + 8.0, ry + 6.5, 36.0, 15.0, 5.0, rgba(99, 102, 241, 0.25));
                 canvas.draw_text(&item.ext_badge(), x + 8.0, ry + 6.5, 36.0, 15.0, 8.5, FontWeight::Bold, TextAlign::Center, false, ThemeTokens::text_primary());
                 canvas.draw_text(&format!("{} ({})", item.file_name, item.size_label()), x + 50.0, ry, w - 78.0, 28.0, ThemeTokens::FONT_XS + 0.5, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_primary());
                 hits.push(HitRegion { x, y: ry, w: w - 28.0, h: 28.0, action: NotchAction::ShelfDragOut(idx) });
-                canvas.draw_fluent_icon(icons::CLOSE, x + w - 24.0, ry, 20.0, 28.0, 8.5, ThemeTokens::text_muted());
+                canvas.draw_fluent_icon(icons::CLOSE, x + w - 24.0, ry, 20.0, 28.0, 8.5, if rm_hov { ThemeTokens::accent_rose() } else { ThemeTokens::text_muted() });
                 hits.push(HitRegion { x: x + w - 26.0, y: ry, w: 24.0, h: 28.0, action: NotchAction::ShelfRemove(idx) });
                 ry += 32.0;
+            }
+            if state.shelf.len() > 3 {
+                canvas.draw_text(&format!("+{} more", state.shelf.len() - 3), x, ry - 2.0, w - 4.0, 12.0, 9.0, FontWeight::Normal, TextAlign::Right, false, ThemeTokens::text_muted());
             }
         }
     } else if state.clipboard_history.is_empty() {
@@ -143,7 +148,14 @@ pub fn draw(
     } else {
         let mut ry = by;
         for (idx, entry) in state.clipboard_history.iter().take(3).enumerate() {
-            let bg = if entry.is_pinned { rgba(99, 102, 241, 0.16) } else { rgba(255, 255, 255, 0.055) };
+            let row_hov = hit_hover(rt, x, ry, w - 50.0, 28.0);
+            let pin_hov = hit_hover(rt, x + w - 48.0, ry, 22.0, 28.0);
+            let del_hov = hit_hover(rt, x + w - 26.0, ry, 24.0, 28.0);
+            let bg = if entry.is_pinned {
+                rgba(99, 102, 241, if row_hov { 0.24 } else { 0.16 })
+            } else {
+                rgba(255, 255, 255, if row_hov { 0.10 } else { 0.055 })
+            };
             canvas.fill_rounded_rect(x, ry, w, 28.0, ThemeTokens::RADIUS_SM + 2.0, bg);
             canvas.draw_text(&entry.preview(), x + 10.0, ry, w - 58.0, 28.0, ThemeTokens::FONT_XS + 0.5, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_primary());
             hits.push(HitRegion { x, y: ry, w: w - 50.0, h: 28.0, action: NotchAction::ClipCopy(idx) });
@@ -154,12 +166,15 @@ pub fn draw(
                 20.0,
                 28.0,
                 9.0,
-                if entry.is_pinned { rgba(129, 140, 248, 1.0) } else { ThemeTokens::text_secondary() },
+                if entry.is_pinned || pin_hov { rgba(129, 140, 248, 1.0) } else { ThemeTokens::text_secondary() },
             );
             hits.push(HitRegion { x: x + w - 48.0, y: ry, w: 22.0, h: 28.0, action: NotchAction::ClipPin(idx) });
-            canvas.draw_fluent_icon(icons::CLOSE, x + w - 24.0, ry, 20.0, 28.0, 8.5, ThemeTokens::text_muted());
+            canvas.draw_fluent_icon(icons::CLOSE, x + w - 24.0, ry, 20.0, 28.0, 8.5, if del_hov { ThemeTokens::accent_rose() } else { ThemeTokens::text_muted() });
             hits.push(HitRegion { x: x + w - 26.0, y: ry, w: 24.0, h: 28.0, action: NotchAction::ClipDelete(idx) });
             ry += 32.0;
+        }
+        if state.clipboard_history.len() > 3 {
+            canvas.draw_text(&format!("+{} more", state.clipboard_history.len() - 3), x, ry - 2.0, w - 4.0, 12.0, 9.0, FontWeight::Normal, TextAlign::Right, false, ThemeTokens::text_muted());
         }
     }
 }

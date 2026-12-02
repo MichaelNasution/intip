@@ -35,6 +35,7 @@ pub const WIDGET_CHOICES: &[&str] = &[
     "World clock",
     "Moon",
     "Countdown",
+    "Battery",
 ];
 
 pub fn page_meta(id: &str) -> PageMeta {

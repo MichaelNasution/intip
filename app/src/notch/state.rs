@@ -28,6 +28,7 @@ pub struct NotchStateMachine {
     pub slide_spring: Spring,
     pub slide_dir: f32,
     pub sliding_pages: bool,
+    pub scrub_canceling: bool,
     pub dots_hover_spring: Spring,
     pub scrub_active: bool,
     pub scrub_offset: f32,
@@ -70,6 +71,7 @@ impl NotchStateMachine {
             slide_spring: Spring::new(1.0),
             slide_dir: 1.0,
             sliding_pages: false,
+            scrub_canceling: false,
             dots_hover_spring: Spring::new(0.0),
             scrub_active: false,
             scrub_offset: 0.0,
@@ -129,6 +131,7 @@ impl NotchStateMachine {
         self.scrub_active = false;
         self.scrub_offset = 0.0;
         self.sliding_pages = false;
+        self.scrub_canceling = false;
         self.morph_crossfading = false;
         self.dots_hover_spring.set_target(0.0);
         self.shell = ShellState::Collapsed(self.compact_kind);
@@ -147,6 +150,9 @@ impl NotchStateMachine {
                 self.set_geom_targets(expanded_geom(new_kind));
             }
             if crossfade {
+                self.sliding_pages = false;
+                self.scrub_canceling = false;
+                self.scrub_active = false;
                 self.morph_fade_spring = Spring::new(0.0);
                 self.morph_fade_spring.set_target(1.0);
                 self.morph_crossfading = true;
@@ -176,7 +182,9 @@ impl NotchStateMachine {
     }
 
     pub fn trigger_page_slide(&mut self, dir: f32) {
+        self.morph_crossfading = false;
         self.scrub_active = false;
+        self.scrub_canceling = false;
         self.scrub_offset = 0.0;
         self.slide_dir = if dir >= 0.0 { 1.0 } else { -1.0 };
         self.slide_spring = Spring::new(0.0);
@@ -196,7 +204,9 @@ impl NotchStateMachine {
         if !self.is_expanded() {
             return;
         }
+        self.morph_crossfading = false;
         self.sliding_pages = false;
+        self.scrub_canceling = false;
         if !self.scrub_active {
             self.scrub_active = true;
             self.scrub_from_geom = from_geom;
@@ -240,12 +250,14 @@ impl NotchStateMachine {
             self.slide_spring = Spring::new(off.abs().clamp(0.0, 0.95));
             self.slide_spring.set_target(1.0);
             self.sliding_pages = true;
+            self.scrub_canceling = false;
             Some(dir as i32)
         } else {
             self.slide_dir = if off >= 0.0 { 1.0 } else { -1.0 };
             self.slide_spring = Spring::new(off.abs().clamp(0.0, 0.95));
             self.slide_spring.set_target(0.0);
             self.sliding_pages = false;
+            self.scrub_canceling = off.abs() > 0.005;
             self.set_geom_targets(expanded_geom(self.expanded_kind));
             None
         }
@@ -315,6 +327,12 @@ impl NotchStateMachine {
                 slide_finished = true;
             }
             done
+        } else if self.scrub_canceling {
+            let done = self.slide_spring.step(dt, SNAP, fast);
+            if done {
+                self.scrub_canceling = false;
+            }
+            done
         } else if (self.slide_spring.pos - self.slide_spring.target).abs() > 0.002 {
             self.slide_spring.step(dt, SNAP, fast)
         } else {
@@ -330,6 +348,7 @@ impl NotchStateMachine {
             && dots_done
             && morph_done
             && slide_done
+            && !self.scrub_canceling
             && !self.scrub_active;
 
         (settled, slide_finished, morph_fade_finished)
@@ -344,6 +363,7 @@ impl NotchStateMachine {
             && self.dots_hover_spring.is_settled()
             && (!self.morph_crossfading || self.morph_fade_spring.is_settled())
             && (!self.sliding_pages || self.slide_spring.is_settled())
+            && (!self.scrub_canceling || self.slide_spring.is_settled())
             && !self.scrub_active
     }
 }
@@ -383,5 +403,84 @@ mod tests {
         assert!(sm.scrub_offset >= 0.45);
         assert!(sm.current_geom_unscaled().w < 520.0 && sm.current_geom_unscaled().w > 400.0);
         assert_eq!(sm.finish_trackpad_scrub(true, false), Some(1));
+    }
+
+    #[test]
+    fn morph_and_slide_are_mutually_exclusive() {
+        let mut sm = NotchStateMachine::new(true, CompactKind::Media, ExpandedKind::Standard, 1.0);
+        sm.trigger_page_slide(1.0);
+        assert!(sm.sliding_pages);
+
+        sm.morph_expanded(ExpandedKind::Lyrics, true);
+        assert!(sm.morph_crossfading);
+        assert!(!sm.sliding_pages, "morph_crossfading must cancel sliding_pages");
+
+        sm.trigger_page_slide(-1.0);
+        assert!(sm.sliding_pages);
+        assert!(!sm.morph_crossfading, "trigger_page_slide must cancel morph_crossfading");
+    }
+
+    #[test]
+    fn trackpad_scrub_cancel_springs_back_without_swapping() {
+        let mut sm = NotchStateMachine::new(true, CompactKind::Media, ExpandedKind::Standard, 1.0);
+        let g = expanded_geom(ExpandedKind::Standard);
+        sm.apply_trackpad_delta(40.0, false, false, g, g); // off ~= 0.143 (< 0.22)
+        assert!(sm.finish_trackpad_scrub(false, false).is_none());
+        assert!(sm.scrub_canceling);
+
+        // Immediately after cancel, spring must NOT be marked settled at tick 1
+        let (settled, slide_fin, _) = sm.step(1.0 / 120.0, false);
+        assert!(!slide_fin, "cancelled scrub must never emit slide_finished");
+        assert!(!settled, "cancelled scrub must continue animating slide_spring back to 0");
+
+        for _ in 0..180 {
+            let (done, sf, _) = sm.step(1.0 / 120.0, false);
+            assert!(!sf);
+            if done { break; }
+        }
+        assert!(!sm.scrub_canceling);
+        assert!(sm.slide_spring.pos.abs() < 0.01);
+    }
+
+    #[test]
+    fn trackpad_scrub_music_lyrics_to_shelf_and_back_is_continuous() {
+        let mut sm = NotchStateMachine::new(true, CompactKind::Media, ExpandedKind::Lyrics, 1.0);
+        let g_lyr = expanded_geom(ExpandedKind::Lyrics);
+        let g_std = expanded_geom(ExpandedKind::Standard);
+
+        // Scrub right (Music+Lyrics -> Shelf)
+        sm.apply_trackpad_delta(140.0, true, false, g_lyr, g_std);
+        assert_eq!(sm.finish_trackpad_scrub(true, false), Some(1));
+        sm.morph_expanded(ExpandedKind::Standard, false);
+        for _ in 0..180 {
+            let (settled, _, _) = sm.step(1.0 / 120.0, false);
+            if settled { break; }
+        }
+        assert!((sm.current_geom_unscaled().w - 400.0).abs() < 0.5);
+
+        // Scrub left back to Music+Lyrics
+        sm.apply_trackpad_delta(-140.0, false, false, g_std, g_lyr);
+        let w_mid = sm.current_geom_unscaled().w;
+        assert!(w_mid > 400.0 && w_mid < 520.0);
+        assert_eq!(sm.finish_trackpad_scrub(false, false), Some(-1));
+        sm.morph_expanded(ExpandedKind::Lyrics, false);
+        for _ in 0..180 {
+            let (settled, _, _) = sm.step(1.0 / 120.0, false);
+            if settled { break; }
+        }
+        assert!((sm.current_geom_unscaled().w - 520.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn trackpad_scrub_reversing_direction_mid_gesture() {
+        let mut sm = NotchStateMachine::new(true, CompactKind::Media, ExpandedKind::Standard, 1.0);
+        let g_std = expanded_geom(ExpandedKind::Standard);
+        let g_lyr = expanded_geom(ExpandedKind::Lyrics);
+
+        sm.apply_trackpad_delta(90.0, false, false, g_std, g_std);
+        assert!(sm.scrub_offset > 0.0);
+        sm.apply_trackpad_delta(-180.0, false, false, g_std, g_lyr);
+        assert!(sm.scrub_offset < 0.0);
+        assert!(sm.current_geom_unscaled().w > 400.0);
     }
 }

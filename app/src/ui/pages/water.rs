@@ -1,12 +1,12 @@
 use crate::model::AppState;
 use crate::platform::gfx::{rgba, D2dCanvas, FontWeight, TextAlign};
-use crate::ui::pages::{HitRegion, NotchAction, NotchRuntime};
+use crate::ui::pages::{hit_hover, HitRegion, NotchAction, NotchRuntime};
 use crate::ui::theme::ThemeTokens;
 
 pub fn draw(
     canvas: &D2dCanvas<'_>,
     state: &AppState,
-    _rt: &NotchRuntime,
+    rt: &NotchRuntime,
     x: f32,
     y: f32,
     _w: f32,
@@ -37,11 +37,16 @@ pub fn draw(
     canvas.draw_text(&sub, rx, ry + 26.0, 236.0, 16.0, ThemeTokens::FONT_XS + 0.5, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_secondary());
 
     let btn_y = ry + 48.0;
-    canvas.fill_rounded_rect(rx, btn_y, 102.0, 28.0, 9.0, ThemeTokens::cta_bg());
+    let add_hov = hit_hover(rt, rx, btn_y, 102.0, 28.0);
+    canvas.fill_rounded_rect(rx, btn_y, 102.0, 28.0, 9.0, if add_hov { rgba(255, 255, 255, 1.0) } else { ThemeTokens::cta_bg() });
     canvas.draw_text(&format!("+ {cup} ml"), rx, btn_y, 102.0, 28.0, ThemeTokens::FONT_SM, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::cta_fg());
     hits.push(HitRegion { x: rx, y: btn_y, w: 102.0, h: 28.0, action: NotchAction::WaterAdd });
 
-    canvas.fill_circle(rx + 124.0, btn_y + 14.0, 14.0, rgba(255, 255, 255, 0.10));
-    canvas.draw_text("-", rx + 110.0, btn_y, 28.0, 28.0, 14.0, FontWeight::Bold, TextAlign::Center, false, ThemeTokens::text_primary());
-    hits.push(HitRegion { x: rx + 110.0, y: btn_y, w: 28.0, h: 28.0, action: NotchAction::WaterSub });
+    let can_sub = s.water_consumed_ml > 0;
+    let sub_hov = can_sub && hit_hover(rt, rx + 110.0, btn_y, 28.0, 28.0);
+    canvas.fill_circle(rx + 124.0, btn_y + 14.0, 14.0, rgba(255, 255, 255, if sub_hov { 0.18 } else if can_sub { 0.10 } else { 0.04 }));
+    canvas.draw_text("-", rx + 110.0, btn_y, 28.0, 28.0, 14.0, FontWeight::Bold, TextAlign::Center, false, if can_sub { ThemeTokens::text_primary() } else { ThemeTokens::text_muted() });
+    if can_sub {
+        hits.push(HitRegion { x: rx + 110.0, y: btn_y, w: 28.0, h: 28.0, action: NotchAction::WaterSub });
+    }
 }

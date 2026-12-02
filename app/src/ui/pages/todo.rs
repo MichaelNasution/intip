@@ -15,12 +15,13 @@ pub fn draw(
     hits: &mut Vec<HitRegion>,
 ) {
     if rt.todo_show_calendar {
-        calendar::draw(canvas, state, x, y + 6.0, w, h - 8.0, hits);
-        let bx = x + 4.0;
-        let by = y + h - 22.0;
-        canvas.fill_rounded_rect(bx, by, 68.0, 20.0, 10.0, rgba(255, 255, 255, 0.10));
-        canvas.draw_text("< Tasks", bx, by, 68.0, 20.0, ThemeTokens::FONT_XS, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_primary());
-        hits.push(HitRegion { x: bx, y: by, w: 68.0, h: 20.0, action: NotchAction::TodoToggleCalendar });
+        let bx = x + w - 66.0;
+        let by = y - 26.0;
+        let hov = hit_hover(rt, bx, by, 66.0, 21.0);
+        canvas.fill_rounded_rect(bx, by, 66.0, 21.0, 10.5, rgba(255, 255, 255, if hov { 0.16 } else { 0.09 }));
+        canvas.draw_text("< Tasks", bx, by, 66.0, 21.0, ThemeTokens::FONT_XS, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_primary());
+        hits.push(HitRegion { x: bx, y: by, w: 66.0, h: 21.0, action: NotchAction::TodoToggleCalendar });
+        calendar::draw(canvas, state, rt, x, y + 6.0, w, h - 8.0, hits);
         return;
     }
 
@@ -130,6 +131,25 @@ pub fn draw(
     );
     hits.push(HitRegion { x: ed_x, y: btn_y, w: btn_w, h: 26.0, action: NotchAction::TodoToggleEdit });
 
+    if total > 2 && !rt.todo_adding {
+        let total_pages = (total + 1) / 2;
+        let page = (rt.todo_page_offset / 2).min(total_pages.saturating_sub(1));
+        let py = btn_y + 30.0;
+        let prev_ok = page > 0;
+        let next_ok = page + 1 < total_pages;
+        canvas.fill_rounded_rect(x, py, 22.0, 16.0, 6.0, rgba(255, 255, 255, if prev_ok && hit_hover(rt, x, py, 22.0, 16.0) { 0.14 } else { 0.06 }));
+        canvas.draw_text("<", x, py, 22.0, 16.0, 9.5, FontWeight::SemiBold, TextAlign::Center, false, if prev_ok { ThemeTokens::text_primary() } else { ThemeTokens::text_muted() });
+        if prev_ok {
+            hits.push(HitRegion { x, y: py, w: 22.0, h: 16.0, action: NotchAction::TodoPagePrev });
+        }
+        canvas.draw_text(&format!("{}/{}", page + 1, total_pages), x + 24.0, py, 34.0, 16.0, 9.5, FontWeight::Normal, TextAlign::Center, false, ThemeTokens::text_muted());
+        canvas.fill_rounded_rect(x + 60.0, py, 22.0, 16.0, 6.0, rgba(255, 255, 255, if next_ok && hit_hover(rt, x + 60.0, py, 22.0, 16.0) { 0.14 } else { 0.06 }));
+        canvas.draw_text(">", x + 60.0, py, 22.0, 16.0, 9.5, FontWeight::SemiBold, TextAlign::Center, false, if next_ok { ThemeTokens::text_primary() } else { ThemeTokens::text_muted() });
+        if next_ok {
+            hits.push(HitRegion { x: x + 60.0, y: py, w: 22.0, h: 16.0, action: NotchAction::TodoPageNext });
+        }
+    }
+
     // Right column: rounded container holding inline Add form or task cards
     let box_y = y + 6.0;
     let box_h = (h - 14.0).max(88.0);
@@ -157,24 +177,28 @@ pub fn draw(
         hits.push(HitRegion { x: right_x + pad, y: box_y + 8.0, w: iw, h: 24.0, action: NotchAction::TodoFocusInput });
 
         let row2_y = box_y + 38.0;
-        canvas.fill_rounded_rect(right_x + pad, row2_y, iw - 54.0, 20.0, 6.0, rgba(255, 255, 255, 0.06));
+        let time_hov = hit_hover(rt, right_x + pad, row2_y, iw - 54.0, 20.0);
+        canvas.fill_rounded_rect(right_x + pad, row2_y, iw - 54.0, 20.0, 6.0, rgba(255, 255, 255, if time_hov { 0.12 } else { 0.06 }));
         canvas.draw_text(&rt.todo_draft_time, right_x + pad + 8.0, row2_y, iw - 66.0, 20.0, 9.5, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_secondary());
+        hits.push(HitRegion { x: right_x + pad, y: row2_y, w: iw - 54.0, h: 20.0, action: NotchAction::TodoCycleTime });
 
         let daily_x = right_x + pad + iw - 48.0;
+        let daily_hov = hit_hover(rt, daily_x, row2_y, 48.0, 20.0);
         canvas.fill_rounded_rect(
             daily_x,
             row2_y,
             48.0,
             20.0,
             6.0,
-            if rt.todo_draft_daily { rgba(52, 199, 89, 0.28) } else { rgba(255, 255, 255, 0.07) },
+            if rt.todo_draft_daily { rgba(52, 199, 89, 0.28) } else { rgba(255, 255, 255, if daily_hov { 0.13 } else { 0.07 }) },
         );
         canvas.draw_text("Daily", daily_x, row2_y, 48.0, 20.0, 9.5, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_primary());
         hits.push(HitRegion { x: daily_x, y: row2_y, w: 48.0, h: 20.0, action: NotchAction::TodoToggleDaily });
 
         let row3_y = box_y + box_h - 28.0;
         let act_w = (iw - 8.0) * 0.5;
-        canvas.fill_rounded_rect(right_x + pad, row3_y, act_w, 22.0, 7.0, rgba(255, 255, 255, 0.08));
+        let can_hov = hit_hover(rt, right_x + pad, row3_y, act_w, 22.0);
+        canvas.fill_rounded_rect(right_x + pad, row3_y, act_w, 22.0, 7.0, rgba(255, 255, 255, if can_hov { 0.14 } else { 0.08 }));
         canvas.draw_text("Cancel", right_x + pad, row3_y, act_w, 22.0, ThemeTokens::FONT_XS, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_secondary());
         hits.push(HitRegion { x: right_x + pad, y: row3_y, w: act_w, h: 22.0, action: NotchAction::TodoCancelAdd });
 
@@ -191,13 +215,15 @@ pub fn draw(
         return;
     }
 
+    let start = rt.todo_page_offset.min(total.saturating_sub(1));
     let mut ry = box_y + 6.0;
-    for (idx, item) in state.todos.iter().take(2).enumerate() {
+    for (idx, item) in state.todos.iter().enumerate().skip(start).take(2) {
         let card_h = 38.0;
+        let card_hov = hit_hover(rt, right_x + 6.0, ry, right_w - 12.0, card_h);
         let card_bg = if item.is_done {
-            rgba(34, 197, 94, 0.16)
+            rgba(34, 197, 94, if card_hov { 0.22 } else { 0.16 })
         } else {
-            rgba(255, 255, 255, 0.055)
+            rgba(255, 255, 255, if card_hov { 0.10 } else { 0.055 })
         };
         canvas.fill_rounded_rect(right_x + 6.0, ry, right_w - 12.0, card_h, 9.0, card_bg);
 

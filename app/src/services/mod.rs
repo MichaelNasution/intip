@@ -40,7 +40,7 @@ use windows::UI::Notifications::Management::{
     UserNotificationListener, UserNotificationListenerAccessStatus,
 };
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
 use windows::Win32::Networking::WinHttp::{
@@ -48,7 +48,12 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
     WINHTTP_FLAG_SECURE,
 };
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    OPEN_EXISTING,
+};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
@@ -101,6 +106,65 @@ pub fn toggle_mute() {
         unsafe {
             let muted = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
             let _ = ep.SetMute(!muted, std::ptr::null());
+        }
+    }
+}
+
+/// Returns active default audio render endpoint ID (changes when Bluetooth/USB headphones connect).
+pub fn get_default_audio_output_id() -> Option<String> {
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let device = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
+        let pwstr = device.GetId().ok()?;
+        let id = pwstr.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(pwstr.0 as *const _));
+        id
+    }
+}
+
+/// Queries built-in LCD backlight percentage via IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS (returns None on desktops).
+pub fn get_display_brightness_pct() -> Option<u8> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct DisplayBrightness {
+        display_policy: u8,
+        ac_brightness: u8,
+        dc_brightness: u8,
+    }
+    const IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS: u32 = 0x00230498;
+    let path = to_wide_null(r"\\.\LCD");
+    unsafe {
+        let h: HANDLE = CreateFileW(
+            PCWSTR(path.as_ptr()),
+            FILE_GENERIC_READ.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+        .ok()?;
+        let mut info = DisplayBrightness::default();
+        let mut returned = 0u32;
+        let ok = DeviceIoControl(
+            h,
+            IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS,
+            None,
+            0,
+            Some(&mut info as *mut _ as *mut _),
+            std::mem::size_of::<DisplayBrightness>() as u32,
+            Some(&mut returned),
+            None,
+        )
+        .is_ok();
+        let _ = CloseHandle(h);
+        if ok && returned >= 3 {
+            let (_, ac, _) = get_battery_status();
+            let val = if ac { info.ac_brightness } else { info.dc_brightness };
+            Some(val.min(100))
+        } else {
+            None
         }
     }
 }

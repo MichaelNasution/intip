@@ -295,12 +295,14 @@ impl NotchCompositor {
         win_w_dip: f32,
         classic: bool,
         page_w_dip: f32,
+        live_scale_ratio: f32,
         open_t: f32,
         slide_t: f32,
         slide_dir: f32,
         motion_blur: bool,
         page_b_slide: bool,
         scrub_offset: Option<f32>,
+        scrub_canceling: bool,
         morph_fade_t: Option<f32>,
     ) {
         let s = self.dpi_scale;
@@ -318,7 +320,7 @@ impl NotchCompositor {
 
         let compact_op = 1.0 - smoothstep(0.0, 0.30, open_t);
         let page_op = smoothstep(0.28, 0.82, open_t);
-        let scale = lerp(0.94, 1.0, open_t);
+        let scale = lerp(0.94, 1.0, open_t) * live_scale_ratio.clamp(0.5, 1.5);
         let offset_y = lerp(-8.0 * sc_mult, 0.0, open_t);
 
         let _ = self.compact_visual.SetOpacity(compact_op);
@@ -373,13 +375,20 @@ impl NotchCompositor {
             let _ = self.page_b_visual.SetOffset(Vector3 { X: page_x * s, Y: (top_y + offset_y) * s, Z: 0.0 });
             let _ = self.page_a_visual.SetOpacity(page_op * sharp_mult * (1.0 - t));
             let _ = self.page_b_visual.SetOpacity(page_op * sharp_mult * t);
-        } else if page_b_slide && slide_t < 0.999 {
-            let ax = page_x - slide_dir * slide_t * slide_span;
-            let bx = page_x + slide_dir * (1.0 - slide_t) * slide_span;
-            let _ = self.page_a_visual.SetOffset(Vector3 { X: ax * s, Y: (top_y + offset_y) * s, Z: 0.0 });
-            let _ = self.page_b_visual.SetOffset(Vector3 { X: bx * s, Y: (top_y + offset_y) * s, Z: 0.0 });
-            let _ = self.page_a_visual.SetOpacity(page_op * sharp_mult * (1.0 - slide_t));
-            let _ = self.page_b_visual.SetOpacity(page_op * sharp_mult * slide_t);
+        } else if (page_b_slide && slide_t < 0.999 && !scrub_canceling) || (scrub_canceling && slide_t > 0.001) {
+            if scrub_canceling && !page_b_slide {
+                let ax = page_x - slide_dir * slide_t * page_w_dip * 0.16;
+                let _ = self.page_a_visual.SetOffset(Vector3 { X: ax * s, Y: (top_y + offset_y) * s, Z: 0.0 });
+                let _ = self.page_a_visual.SetOpacity(page_op * sharp_mult);
+                let _ = self.page_b_visual.SetOpacity(0.0);
+            } else {
+                let ax = page_x - slide_dir * slide_t * slide_span;
+                let bx = page_x + slide_dir * (1.0 - slide_t) * slide_span;
+                let _ = self.page_a_visual.SetOffset(Vector3 { X: ax * s, Y: (top_y + offset_y) * s, Z: 0.0 });
+                let _ = self.page_b_visual.SetOffset(Vector3 { X: bx * s, Y: (top_y + offset_y) * s, Z: 0.0 });
+                let _ = self.page_a_visual.SetOpacity(page_op * sharp_mult * (1.0 - slide_t * if scrub_canceling { 0.85 } else { 1.0 }));
+                let _ = self.page_b_visual.SetOpacity(page_op * sharp_mult * slide_t);
+            }
         } else {
             let _ = self.page_a_visual.SetOffset(Vector3 { X: page_x * s, Y: (top_y + offset_y) * s, Z: 0.0 });
             let _ = self.page_a_visual.SetOpacity(page_op * sharp_mult);

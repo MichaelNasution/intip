@@ -19,6 +19,7 @@ use std::time::Instant;
 pub enum HudKind {
     Text(String),
     Volume { pct: i32, muted: bool },
+    Brightness { pct: u8 },
     Toggle { icon: &'static str, label: String, on: bool },
     Notification { app: String, title: String, body: String },
 }
@@ -53,6 +54,9 @@ pub enum NotchAction {
     TodoAddQuick,
     TodoToggleEdit,
     TodoToggleDaily,
+    TodoCycleTime,
+    TodoPagePrev,
+    TodoPageNext,
     TodoToggleCalendar,
     TodoFocusInput,
     ShelfTabFiles,
@@ -128,6 +132,8 @@ pub struct NotchRuntime {
     pub todo_adding: bool,
     pub todo_editing: bool,
     pub todo_show_calendar: bool,
+    pub todo_page_offset: usize,
+    pub tools_focused: bool,
     pub is_pinned: bool,
 }
 
@@ -217,6 +223,8 @@ impl NotchRuntime {
             todo_adding: false,
             todo_editing: false,
             todo_show_calendar: false,
+            todo_page_offset: 0,
+            tools_focused: false,
             is_pinned: is_screenshot_mode,
         }
     }

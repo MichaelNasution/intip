@@ -65,6 +65,25 @@ fn draw_widget_card(canvas: &D2dCanvas<'_>, state: &AppState, kind: &str, x: f32
                 .unwrap_or(0);
             (icons::CALENDAR.into(), format!("{days} days"), state.settings.countdown_title.clone(), ThemeTokens::text_secondary())
         }
+        "Battery" => {
+            let (pct, charging, has_bat) = services::get_battery_status();
+            let big = if has_bat { format!("{pct}%") } else { "AC".into() };
+            let sub = if !has_bat {
+                "Plugged in".into()
+            } else if charging {
+                "Charging".into()
+            } else {
+                "On battery".into()
+            };
+            let accent = if pct <= 20 && !charging && has_bat {
+                ThemeTokens::accent_rose()
+            } else if charging {
+                ThemeTokens::accent_green()
+            } else {
+                ThemeTokens::text_secondary()
+            };
+            (icons::LIGHTNING.into(), big, sub, accent)
+        }
         _ => {
             let done = state.todos.iter().filter(|t| t.is_done).count();
             (icons::TODO.into(), format!("{done}/{} tasks", state.todos.len()), format!("{} events", state.events.len()), ThemeTokens::text_secondary())

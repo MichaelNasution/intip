@@ -127,6 +127,7 @@ pub fn render_settings_window(
     scroll_y: f32,
     widget_slot_right: bool,
     focused_hit_idx: Option<usize>,
+    hovered_hit_idx: Option<usize>,
     win_w: f32,
     win_h: f32,
 ) -> (Vec<SettingsHit>, f32) {
@@ -138,6 +139,7 @@ pub fn render_settings_window(
             scroll_y,
             widget_slot_right,
             focused_hit_idx,
+            hovered_hit_idx,
             win_w,
             win_h,
         )
@@ -152,6 +154,7 @@ pub fn draw_settings_canvas(
     scroll_y: f32,
     widget_slot_right: bool,
     focused_hit_idx: Option<usize>,
+    hovered_hit_idx: Option<usize>,
     win_w: f32,
     win_h: f32,
 ) -> (Vec<SettingsHit>, f32) {
@@ -163,8 +166,11 @@ pub fn draw_settings_canvas(
     canvas.draw_line(side_w, 0.0, side_w, win_h, 1.0, rgba(255, 255, 255, 0.07));
     canvas.draw_rounded_rect(0.5, 0.5, win_w - 1.0, win_h - 1.0, 10.0, 1.0, rgba(255, 255, 255, 0.09));
 
-    // Top-left macOS-style red close dot (#FF5F56)
+    // Top-left macOS-style red close dot (#FF5F56) with crisp '×' hover affordance
     canvas.fill_circle(19.0, 18.0, 6.0, rgba(255, 95, 86, 1.0));
+    if hovered_hit_idx == Some(0) {
+        canvas.draw_fluent_icon(icons::CLOSE, 13.0, 12.0, 12.0, 12.0, 6.5, rgba(40, 0, 0, 0.92));
+    }
     hits.push(SettingsHit {
         x: 9.0,
         y: 8.0,
@@ -183,8 +189,16 @@ pub fn draw_settings_canvas(
             ny
         };
         let active = idx == active_tab;
-        if active {
-            canvas.fill_rounded_rect(10.0, row_y, side_w - 20.0, 30.0, 7.0, rgba(255, 255, 255, 0.11));
+        let hovered = hovered_hit_idx == Some(hits.len());
+        if active || hovered {
+            canvas.fill_rounded_rect(
+                10.0,
+                row_y,
+                side_w - 20.0,
+                30.0,
+                7.0,
+                rgba(255, 255, 255, if active { 0.11 } else { 0.055 }),
+            );
         }
         let (r, g, b) = tab.badge_bg;
         canvas.fill_rounded_rect(18.0, row_y + 4.5, 21.0, 21.0, 5.0, rgba(r, g, b, 0.95));
@@ -256,6 +270,14 @@ pub fn draw_settings_canvas(
             }
         }
     });
+
+    if let Some(hi) = hovered_hit_idx {
+        if hi >= 16 {
+            if let Some(h) = hits.get(hi) {
+                canvas.fill_rounded_rect(h.x, h.y, h.w, h.h, 7.0, rgba(255, 255, 255, 0.05));
+            }
+        }
+    }
 
     if let Some(fi) = focused_hit_idx {
         if let Some(h) = hits.get(fi) {
@@ -493,12 +515,22 @@ fn draw_tab_content(
             y = draw_group_label(canvas, x, y, "Today page");
             y = draw_group_bg(canvas, x, y, w, &[104.0, 54.0], |ry, idx| match idx {
                 0 => {
-                    let px = x + w * 0.5 - 110.0;
-                    canvas.fill_rounded_rect(px, ry + 12.0, 220.0, 80.0, 14.0, rgba(0, 0, 0, 0.85));
-                    canvas.draw_rounded_rect(px, ry + 12.0, 220.0, 80.0, 14.0, 1.0, rgba(255, 255, 255, 0.08));
-                    canvas.fill_rounded_rect(px + 14.0, ry + 26.0, 86.0, 10.0, 4.0, rgba(255, 255, 255, 0.8));
-                    canvas.fill_rounded_rect(px + 14.0, ry + 42.0, 62.0, 6.0, 3.0, rgba(255, 255, 255, 0.3));
-                    canvas.fill_rounded_rect(px + 114.0, ry + 24.0, 92.0, 52.0, 8.0, rgba(255, 255, 255, 0.06));
+                    let px = x + w * 0.5 - 116.0;
+                    canvas.fill_rounded_rect(px, ry + 11.0, 232.0, 82.0, 14.0, rgba(0, 0, 0, 0.88));
+                    canvas.draw_rounded_rect(px, ry + 11.0, 232.0, 82.0, 14.0, 1.0, rgba(255, 255, 255, 0.10));
+                    canvas.draw_text("Good morning", px + 14.0, ry + 24.0, 96.0, 18.0, ThemeTokens::FONT_SM + 0.5, FontWeight::Bold, TextAlign::Left, false, ThemeTokens::text_primary());
+                    canvas.draw_text("Today overview", px + 14.0, ry + 42.0, 96.0, 14.0, 9.5, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_muted());
+                    let dot_x = px + 14.0;
+                    canvas.fill_circle(dot_x + 3.0, ry + 66.0, 3.0, ThemeTokens::accent_green());
+                    canvas.draw_text("Active", dot_x + 10.0, ry + 59.0, 72.0, 14.0, 9.5, FontWeight::SemiBold, TextAlign::Left, false, ThemeTokens::accent_green());
+
+                    let cx2 = px + 116.0;
+                    canvas.fill_rounded_rect(cx2, ry + 22.0, 102.0, 58.0, 9.0, rgba(255, 255, 255, 0.06));
+                    canvas.draw_rounded_rect(cx2, ry + 22.0, 102.0, 58.0, 9.0, 1.0, rgba(255, 255, 255, 0.08));
+                    canvas.draw_text("PROGRESS", cx2 + 9.0, ry + 27.0, 84.0, 12.0, 8.0, FontWeight::Bold, TextAlign::Left, false, ThemeTokens::text_muted());
+                    let rem = state.todos.iter().filter(|t| !t.is_done).count();
+                    canvas.draw_text(&format!("{rem} tasks left"), cx2 + 9.0, ry + 41.0, 84.0, 14.0, 10.0, FontWeight::SemiBold, TextAlign::Left, false, ThemeTokens::text_primary());
+                    canvas.draw_text(&format!("{}m focused", state.focus_minutes_today), cx2 + 9.0, ry + 57.0, 84.0, 14.0, 9.0, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::accent_blue());
                 }
                 _ => draw_toggle_inner(canvas, x, ry, w, 54.0, "Show Today page", "Shows notifications and events this week", today_on, SettingsAction::ToggleTodayPage, hits),
             });
@@ -527,6 +559,17 @@ fn draw_tab_content(
                 let act = active_choice == *choice;
                 canvas.fill_rounded_rect(cx, cy, cw, 70.0, 9.0, rgba(255, 255, 255, 0.045));
                 canvas.draw_rounded_rect(cx, cy, cw, 70.0, 9.0, if act { 1.6 } else { 1.0 }, if act { rgba(10, 132, 255, 1.0) } else { rgba(255, 255, 255, 0.08) });
+                let (wglyph, wcol) = match *choice {
+                    "Weather" => (icons::WEATHER_CLOUD, ThemeTokens::accent_blue()),
+                    "Focus today" => (icons::POMODORO, ThemeTokens::accent_rose()),
+                    "Next prayer" => (icons::PRAYER, ThemeTokens::accent_green()),
+                    "This week" => (icons::TODO, ThemeTokens::accent_green()),
+                    "World clock" => (icons::GLOBE, ThemeTokens::accent_blue()),
+                    "Moon" => (icons::PRAYER, ThemeTokens::accent_amber()),
+                    "Countdown" => (icons::CALENDAR, ThemeTokens::accent_blue()),
+                    _ => (icons::LIGHTNING, ThemeTokens::accent_green()),
+                };
+                canvas.draw_fluent_icon(wglyph, cx, cy + 12.0, cw, 24.0, 16.0, if act { rgba(255, 255, 255, 1.0) } else { wcol });
                 canvas.draw_text(choice, cx + 8.0, cy + 40.0, cw - 16.0, 20.0, ThemeTokens::FONT_XS + 0.5, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_primary());
                 hits.push(SettingsHit { x: cx, y: cy, w: cw, h: 70.0, action: SettingsAction::SelectWidget((*choice).into()) });
             }
@@ -834,8 +877,14 @@ pub fn apply_settings_action(state: &mut AppState, action: &SettingsAction) -> b
         SettingsAction::ToggleWaterReminder => s.water_reminder_enabled = !s.water_reminder_enabled,
         SettingsAction::SetWaterGoal(g) => s.water_goal_liters = *g,
         SettingsAction::AdjWaterCup(d) => s.water_bottle_ml = (s.water_bottle_ml as i32 + d).clamp(100, 1000) as u32,
-        SettingsAction::AdjWaterFromHour(d) => s.water_active_from_hour = (s.water_active_from_hour as i32 + d).clamp(0, 22) as u8,
-        SettingsAction::AdjWaterUntilHour(d) => s.water_active_until_hour = (s.water_active_until_hour as i32 + d).clamp(1, 23) as u8,
+        SettingsAction::AdjWaterFromHour(d) => {
+            let max_h = (s.water_active_until_hour as i32 - 1).clamp(0, 22);
+            s.water_active_from_hour = (s.water_active_from_hour as i32 + d).clamp(0, max_h) as u8;
+        }
+        SettingsAction::AdjWaterUntilHour(d) => {
+            let min_h = (s.water_active_from_hour as i32 + 1).clamp(1, 23);
+            s.water_active_until_hour = (s.water_active_until_hour as i32 + d).clamp(min_h, 23) as u8;
+        }
         SettingsAction::ResetWaterToday => s.water_consumed_ml = 0,
         SettingsAction::TogglePrayerPage => toggle_page_membership(&mut s.enabled_pages, "Prayer"),
         SettingsAction::SetAutoLocation(auto) => s.use_auto_location = *auto,
@@ -856,7 +905,21 @@ pub fn apply_settings_action(state: &mut AppState, action: &SettingsAction) -> b
         SettingsAction::TogglePrayerEarly => s.prayer_alert_10m_before = !s.prayer_alert_10m_before,
         SettingsAction::TogglePrayerPauseMedia => s.prayer_pause_media = !s.prayer_pause_media,
         SettingsAction::ToggleEmptyShelf => s.start_with_empty_shelf = !s.start_with_empty_shelf,
-        SettingsAction::AdjClipLimit(d) => s.max_clipboard_items = (s.max_clipboard_items as i32 + d).clamp(5, 50) as usize,
+        SettingsAction::AdjClipLimit(d) => {
+            s.max_clipboard_items = (s.max_clipboard_items as i32 + d).clamp(5, 50) as usize;
+            let limit = s.max_clipboard_items;
+            let mut kept_unpinned = 0usize;
+            state.clipboard_history.retain(|c| {
+                if c.is_pinned {
+                    true
+                } else if kept_unpinned < limit {
+                    kept_unpinned += 1;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
         SettingsAction::ToggleRememberClip => s.remember_clipboard = !s.remember_clipboard,
         SettingsAction::ToggleHudVolume => s.hud_volume = !s.hud_volume,
         SettingsAction::ToggleHudBrightness => s.hud_brightness = !s.hud_brightness,
@@ -1054,4 +1117,142 @@ fn draw_style_preview_card(
 #[allow(dead_code)]
 fn _unused_color_helper() -> D2D1_COLOR_F {
     ThemeTokens::text_primary()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ClipboardEntry, WIDGET_CHOICES};
+    use crate::platform::gfx::{pt, rect_f};
+    use windows::Foundation::Numerics::Matrix3x2;
+    use windows::Win32::Graphics::Direct2D::Common::{
+        D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_SIZE_U,
+    };
+    use windows::Win32::Graphics::Direct2D::{
+        D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+
+    fn render_tab_hits(state: &AppState, tab: usize) -> Vec<SettingsHit> {
+        unsafe {
+            let _ = windows::Win32::System::WinRT::RoInitialize(
+                windows::Win32::System::WinRT::RO_INIT_SINGLETHREADED,
+            );
+        }
+        let gfx = GfxDevice::new().expect("GfxDevice");
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            ..Default::default()
+        };
+        let bmp = unsafe {
+            gfx.offscreen_ctx
+                .CreateBitmap(D2D_SIZE_U { width: 720, height: 620 }, None, 0, &props)
+                .unwrap()
+        };
+        unsafe {
+            gfx.offscreen_ctx.SetTarget(&bmp);
+            gfx.offscreen_ctx.SetDpi(96.0, 96.0);
+            gfx.offscreen_ctx.BeginDraw();
+            gfx.offscreen_ctx.SetTransform(&Matrix3x2::identity());
+            gfx.offscreen_ctx.Clear(Some(&rgba(28, 28, 30, 1.0)));
+        }
+        let canvas = D2dCanvas {
+            ctx: &gfx.offscreen_ctx,
+            factory: &gfx.d2d_factory,
+            dwrite: &gfx.dwrite,
+            round_stroke: &gfx.round_stroke,
+            dashed_stroke: &gfx.dashed_stroke,
+        };
+        let _ = (pt(0.0, 0.0), rect_f(0.0, 0.0, 1.0, 1.0));
+        let (hits, _) = draw_settings_canvas(&canvas, state, tab, 0.0, false, None, None, 720.0, 620.0);
+        unsafe {
+            let _ = gfx.offscreen_ctx.EndDraw(None, None);
+            gfx.offscreen_ctx.SetTarget(None);
+        }
+        hits
+    }
+
+    #[test]
+    fn water_active_hours_clamp_preserves_valid_window() {
+        let mut st = AppState::default();
+        st.settings.water_active_from_hour = 10;
+        st.settings.water_active_until_hour = 11;
+        apply_settings_action(&mut st, &SettingsAction::AdjWaterFromHour(5));
+        assert!(
+            st.settings.water_active_from_hour < st.settings.water_active_until_hour,
+            "from={} must stay < until={}",
+            st.settings.water_active_from_hour,
+            st.settings.water_active_until_hour
+        );
+        apply_settings_action(&mut st, &SettingsAction::AdjWaterUntilHour(-5));
+        assert!(
+            st.settings.water_active_until_hour > st.settings.water_active_from_hour,
+            "until={} must stay > from={}",
+            st.settings.water_active_until_hour,
+            st.settings.water_active_from_hour
+        );
+    }
+
+    #[test]
+    fn clip_limit_stepper_trims_unpinned_immediately() {
+        let mut st = AppState::default();
+        st.settings.max_clipboard_items = 10;
+        for i in 0..10 {
+            st.clipboard_history.push(ClipboardEntry {
+                text: format!("item-{i}"),
+                time_label: "10:00".into(),
+                is_pinned: i < 2,
+            });
+        }
+        apply_settings_action(&mut st, &SettingsAction::AdjClipLimit(-5));
+        assert_eq!(st.settings.max_clipboard_items, 5);
+        let unpinned_count = st.clipboard_history.iter().filter(|c| !c.is_pinned).count();
+        let pinned_count = st.clipboard_history.iter().filter(|c| c.is_pinned).count();
+        assert_eq!(pinned_count, 2);
+        assert!(unpinned_count <= 5, "expected unpinned trimmed to <=5, got {unpinned_count}");
+    }
+
+    #[test]
+    fn widget_choices_has_8_symmetric_items_with_battery() {
+        assert_eq!(WIDGET_CHOICES.len(), 8);
+        assert!(WIDGET_CHOICES.contains(&"Battery"));
+    }
+
+    #[test]
+    fn all_15_settings_tabs_render_with_valid_non_overlapping_hits() {
+        assert_eq!(SIDEBAR_TABS.len(), 15);
+        let st = AppState::default();
+        for tab in 0..15 {
+            let hits = render_tab_hits(&st, tab);
+            assert!(hits.len() >= 16, "tab {tab} has too few hits: {}", hits.len());
+            for h in &hits {
+                assert!(h.w > 0.0 && h.h > 0.0);
+                assert!(h.x >= 0.0 && h.y >= 0.0 && h.x + h.w <= 720.0 && h.y + h.h <= 620.0);
+            }
+            for i in 0..hits.len() {
+                for j in (i + 1)..hits.len() {
+                    let a = &hits[i];
+                    let b = &hits[j];
+                    let ix = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+                    let iy = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+                    if ix > 0.0 && iy > 0.0 {
+                        let inter = ix * iy;
+                        let min_area = (a.w * a.h).min(b.w * b.h);
+                        assert!(
+                            inter < 0.25 * min_area,
+                            "tab {tab} overlapping hits {i} and {j}: {:?} vs {:?}",
+                            a.action,
+                            b.action
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

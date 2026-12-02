@@ -10,6 +10,33 @@ fn fmt_mmss(sec: f64) -> String {
     format!("{:02}:{:02}", s / 60, s % 60)
 }
 
+fn draw_solid_prev(canvas: &D2dCanvas<'_>, x: f32, y: f32, w: f32, h: f32, col: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+    canvas.fill_triangle((cx - 7.5, cy), (cx - 0.5, cy - 5.0), (cx - 0.5, cy + 5.0), col);
+    canvas.fill_triangle((cx, cy), (cx + 7.0, cy - 5.0), (cx + 7.0, cy + 5.0), col);
+}
+
+fn draw_solid_next(canvas: &D2dCanvas<'_>, x: f32, y: f32, w: f32, h: f32, col: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+    canvas.fill_triangle((cx, cy), (cx - 7.0, cy - 5.0), (cx - 7.0, cy + 5.0), col);
+    canvas.fill_triangle((cx + 7.5, cy), (cx + 0.5, cy - 5.0), (cx + 0.5, cy + 5.0), col);
+}
+
+fn draw_solid_play(canvas: &D2dCanvas<'_>, x: f32, y: f32, w: f32, h: f32, col: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
+    let cx = x + w * 0.5 + 1.0;
+    let cy = y + h * 0.5;
+    canvas.fill_triangle((cx + 6.5, cy), (cx - 5.5, cy - 6.8), (cx - 5.5, cy + 6.8), col);
+}
+
+fn draw_solid_pause(canvas: &D2dCanvas<'_>, x: f32, y: f32, w: f32, h: f32, col: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+    canvas.fill_rounded_rect(cx - 5.2, cy - 6.5, 3.6, 13.0, 1.4, col);
+    canvas.fill_rounded_rect(cx + 1.6, cy - 6.5, 3.6, 13.0, 1.4, col);
+}
+
 pub fn draw(
     canvas: &D2dCanvas<'_>,
     state: &AppState,
@@ -156,7 +183,8 @@ pub fn draw(
         let bar_x = lx + 36.0;
         let bar_w = (left_w - 78.0).max(50.0);
         let bar_cy = mid_y + 8.0;
-        let hov_bar = hit_hover(rt, bar_x - 4.0, mid_y - 4.0, bar_w + 8.0, 22.0);
+        let can_scrub = rt.has_media_session && dur > 0.5;
+        let hov_bar = can_scrub && hit_hover(rt, bar_x - 4.0, mid_y - 4.0, bar_w + 8.0, 22.0);
         canvas.fill_rounded_rect(bar_x, bar_cy - 1.75, bar_w, 3.5, 1.75, rgba(255, 255, 255, 0.22));
         if ratio > 0.0 {
             canvas.fill_rounded_rect(bar_x, bar_cy - 1.75, bar_w * ratio, 3.5, 1.75, rgba(255, 255, 255, 0.94));
@@ -164,13 +192,15 @@ pub fn draw(
                 canvas.fill_circle(bar_x + bar_w * ratio, bar_cy, 4.5, rgba(255, 255, 255, 1.0));
             }
         }
-        hits.push(HitRegion {
-            x: bar_x - 4.0,
-            y: mid_y - 4.0,
-            w: bar_w + 8.0,
-            h: 22.0,
-            action: NotchAction::MediaScrub { bar_x, bar_w },
-        });
+        if can_scrub {
+            hits.push(HitRegion {
+                x: bar_x - 4.0,
+                y: mid_y - 4.0,
+                w: bar_w + 8.0,
+                h: 22.0,
+                action: NotchAction::MediaScrub { bar_x, bar_w },
+            });
+        }
         canvas.draw_text(
             &right_lbl,
             bar_x + bar_w + 4.0,
@@ -185,8 +215,8 @@ pub fn draw(
         );
     }
 
-    // Clean icon-only transport controls matching Nusa (no big white circle behind Play/Pause)
-    let ctrl_y = (mid_y + 24.0).min(y + h - 28.0);
+    // Crisp solid-filled transport controls matching Nusa (anchored clear of bottom dots strip)
+    let ctrl_y = (mid_y + 22.0).min(y + h - 30.0);
     if show_lyrics {
         let slots = 4.0;
         let step = (left_w / slots).min(46.0);
@@ -203,46 +233,44 @@ pub fn draw(
         if hit_hover(rt, prev_x, ctrl_y, step, 28.0) {
             canvas.fill_circle(prev_x + step * 0.5, ctrl_y + 14.0, 13.0, rgba(255, 255, 255, 0.10));
         }
-        canvas.draw_fluent_icon(icons::PREV, prev_x, ctrl_y, step, 28.0, 14.0, rgba(255, 255, 255, 0.96));
+        draw_solid_prev(canvas, prev_x, ctrl_y, step, 28.0, rgba(255, 255, 255, 0.96));
         hits.push(HitRegion { x: prev_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::MediaPrev });
 
         let play_x = gx0 + step * 2.0;
         if hit_hover(rt, play_x, ctrl_y, step, 28.0) {
             canvas.fill_circle(play_x + step * 0.5, ctrl_y + 14.0, 14.0, rgba(255, 255, 255, 0.12));
         }
-        canvas.draw_fluent_icon(
-            if rt.is_playing { icons::PAUSE } else { icons::PLAY },
-            play_x + if rt.is_playing { 0.0 } else { 1.0 },
-            ctrl_y,
-            step,
-            28.0,
-            16.5,
-            rgba(255, 255, 255, 1.0),
-        );
+        if rt.is_playing {
+            draw_solid_pause(canvas, play_x, ctrl_y, step, 28.0, rgba(255, 255, 255, 1.0));
+        } else {
+            draw_solid_play(canvas, play_x, ctrl_y, step, 28.0, rgba(255, 255, 255, 1.0));
+        }
         hits.push(HitRegion { x: play_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::MediaPlayPause });
 
         let next_x = gx0 + step * 3.0;
         if hit_hover(rt, next_x, ctrl_y, step, 28.0) {
             canvas.fill_circle(next_x + step * 0.5, ctrl_y + 14.0, 13.0, rgba(255, 255, 255, 0.10));
         }
-        canvas.draw_fluent_icon(icons::NEXT, next_x, ctrl_y, step, 28.0, 14.0, rgba(255, 255, 255, 0.96));
+        draw_solid_next(canvas, next_x, ctrl_y, step, 28.0, rgba(255, 255, 255, 0.96));
         hits.push(HitRegion { x: next_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::MediaNext });
     } else {
-        // Lyrics left, << Play/Pause >> centered, Volume right
-        let lyr_x = lx + 12.0;
-        if hit_hover(rt, lyr_x, ctrl_y, 32.0, 28.0) {
-            canvas.fill_circle(lyr_x + 16.0, ctrl_y + 14.0, 13.0, rgba(255, 255, 255, 0.10));
+        // Lyrics left (when enabled in Settings), << Play/Pause >> centered, Volume right
+        if state.settings.show_lyrics {
+            let lyr_x = lx + 12.0;
+            if hit_hover(rt, lyr_x, ctrl_y, 32.0, 28.0) {
+                canvas.fill_circle(lyr_x + 16.0, ctrl_y + 14.0, 13.0, rgba(255, 255, 255, 0.10));
+            }
+            canvas.draw_fluent_icon(
+                icons::LYRICS,
+                lyr_x,
+                ctrl_y,
+                32.0,
+                28.0,
+                13.5,
+                rgba(226, 232, 240, 0.85),
+            );
+            hits.push(HitRegion { x: lyr_x, y: ctrl_y, w: 32.0, h: 28.0, action: NotchAction::ToggleLyrics });
         }
-        canvas.draw_fluent_icon(
-            icons::LYRICS,
-            lyr_x,
-            ctrl_y,
-            32.0,
-            28.0,
-            13.5,
-            rgba(226, 232, 240, 0.85),
-        );
-        hits.push(HitRegion { x: lyr_x, y: ctrl_y, w: 32.0, h: 28.0, action: NotchAction::ToggleLyrics });
 
         let center_x = lx + left_w * 0.5;
         let step = 44.0;
@@ -250,29 +278,25 @@ pub fn draw(
         if hit_hover(rt, prev_x, ctrl_y, step, 28.0) {
             canvas.fill_circle(prev_x + step * 0.5, ctrl_y + 14.0, 13.0, rgba(255, 255, 255, 0.10));
         }
-        canvas.draw_fluent_icon(icons::PREV, prev_x, ctrl_y, step, 28.0, 14.5, rgba(255, 255, 255, 0.96));
+        draw_solid_prev(canvas, prev_x, ctrl_y, step, 28.0, rgba(255, 255, 255, 0.96));
         hits.push(HitRegion { x: prev_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::MediaPrev });
 
         let play_x = center_x - step * 0.5;
         if hit_hover(rt, play_x, ctrl_y, step, 28.0) {
             canvas.fill_circle(play_x + step * 0.5, ctrl_y + 14.0, 14.0, rgba(255, 255, 255, 0.12));
         }
-        canvas.draw_fluent_icon(
-            if rt.is_playing { icons::PAUSE } else { icons::PLAY },
-            play_x + if rt.is_playing { 0.0 } else { 1.0 },
-            ctrl_y,
-            step,
-            28.0,
-            17.0,
-            rgba(255, 255, 255, 1.0),
-        );
+        if rt.is_playing {
+            draw_solid_pause(canvas, play_x, ctrl_y, step, 28.0, rgba(255, 255, 255, 1.0));
+        } else {
+            draw_solid_play(canvas, play_x, ctrl_y, step, 28.0, rgba(255, 255, 255, 1.0));
+        }
         hits.push(HitRegion { x: play_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::MediaPlayPause });
 
         let next_x = center_x + step * 0.5;
         if hit_hover(rt, next_x, ctrl_y, step, 28.0) {
             canvas.fill_circle(next_x + step * 0.5, ctrl_y + 14.0, 13.0, rgba(255, 255, 255, 0.10));
         }
-        canvas.draw_fluent_icon(icons::NEXT, next_x, ctrl_y, step, 28.0, 14.5, rgba(255, 255, 255, 0.96));
+        draw_solid_next(canvas, next_x, ctrl_y, step, 28.0, rgba(255, 255, 255, 0.96));
         hits.push(HitRegion { x: next_x, y: ctrl_y, w: step, h: 28.0, action: NotchAction::MediaNext });
 
         let vol_x = lx + left_w - 42.0;
