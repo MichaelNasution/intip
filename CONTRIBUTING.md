@@ -1,29 +1,27 @@
-# Berkontribusi ke Intip
+# Contributing to Intip
 
-Terima kasih sudah tertarik ikut mengembangkan **Intip**. Proyek ini bersifat open source di bawah lisensi MIT, dan kontribusi dari publik diterima melalui **Pull Request** yang ditinjau serta disetujui oleh maintainer (`MichaelNasution`) sebelum digabung ke branch `main`.
+Thank you for helping improve **Intip**! This project is 100% free and open source under the MIT License. Contributions are accepted via Pull Requests to `main`.
 
-## Alur Kontribusi
+## Workflow
 
-1. **Fork** repositori ini ke akun GitHub Anda.
-2. **Clone** hasil fork dan buat branch baru untuk perubahan Anda:
-   ```bash
-   git clone https://github.com/<username-anda>/intip.git
+1. **Fork** the repository and clone your fork:
+   ```powershell
+   git clone https://github.com/<your-username>/intip.git
    cd intip
-   git checkout -b feat/nama-fitur-atau-perbaikan
+   git checkout -b feat/your-feature-or-fix
    ```
-3. **Jalankan dan uji perubahan** dari folder `app/` (di dalam `app/` terdapat `global.json` yang mengunci .NET 8 SDK):
+2. **Test and build** inside `app/` (uses Rust stable and zero external crates beyond `windows = "0.58"`):
    ```powershell
    cd app
-   dotnet build Intip.csproj -c Release
-   dotnet run --project Intip.csproj
+   cargo test
+   cargo build --release
    ```
-4. **Commit** perubahan Anda dengan pesan yang jelas dan ringkas.
-5. **Ajukan Pull Request** ke branch `main` di repositori `MichaelNasution/intip`. Sertakan penjelasan mengenai apa yang diubah dan alasan perubahannya.
-6. Maintainer akan meninjau kode dan hasil pengujian Anda sebelum memberikan persetujuan (approval) dan melakukan merge.
+3. **Verify UI changes** cleanly: ensure `cargo test` passes with zero warnings and check affected screens with `--screenshot`.
+4. **Open a Pull Request** describing what changed and why.
 
-## Melaporkan Bug atau Mengusulkan Fitur
+## Reporting Bugs
 
-Jika menemukan bug atau punya ide fitur baru, silakan buka **GitHub Issue** dengan menyertakan:
-- Versi Windows yang digunakan
-- Langkah-langkah untuk mereproduksi masalah (jika melaporkan bug)
-- Cuplikan layar atau pesan error bila ada
+Please open a GitHub Issue including:
+- Windows version (Windows 10 / 11) and display DPI/refresh rate setup
+- Steps to reproduce
+- Screenshots or recordings if visual/animation related

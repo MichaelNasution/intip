@@ -1,94 +1,89 @@
 # Intip
 
-Aplikasi desktop notch gratis dan open source untuk Windows (.NET 8 / WPF) yang menempel di bagian atas layar dan terbuka saat disentuh kursor atau diklik.
+A fast, 100% free and open-source living notch for **Windows 10 and Windows 11**, written in native Rust using `Windows.UI.Composition`, Direct2D, DirectWrite, and WinRT — with **zero external crates** beyond `windows = "0.58"` / `windows-core = "0.58"` and **zero premium locks or license keys**.
 
-![Tampilan Intip](docs/preview.png)
+![Intip Preview](docs/preview.png)
 
-## Unduh Aplikasi
+## Features (All Unlocked & Free)
 
-File aplikasi siap pakai tersedia langsung di repositori ini:
+Every notch page, customization style, widget, and assistant mode is free out of the box and can be reordered or toggled in **Settings -> Pages**:
 
-- **[Unduh Intip.exe (Windows x64)](https://github.com/MichaelNasution/intip/raw/main/dist/Intip.exe)** atau lihat berkas di [dist/Intip.exe](dist/Intip.exe)
+- **Music & Live Lyrics**: WinRT SMTC playback controls (`Prev`, `Play/Pause`, `Next`), interactive seek scrubber, album-art ambient glow, equalizer bars, inline system volume slider/mute, and real-time LRCLIB synced lyrics with smooth spring line transitions and adaptive compact pill sizing.
+- **Ask Intip (`Ask | Summarize | Translate`)**:
+  - **Ask**: instant offline math, unit conversions, and live FX currency evaluations, plus multi-turn AI chat via your own free Gemini API key (encrypted locally with Windows DPAPI).
+  - **Summarize**: 100% free instant extractive bullet summarization (plus optional Gemini enhancement) with one-click Clipboard Paste.
+  - **Translate**: 27-language side-by-side translator with auto-detect, undo/redo, and MyMemory / Gemini support.
+- **Widgets (9 Included, Dual Slots)**: `Weather` (MET Norway temperature + next-6h forecast), `Focus today` (7-day sparkline), `Next prayer`, `World clock` (19 cities), `Moon` phase, `Countdown`, `Battery`, `Water`, and `This week`.
+- **Today & iCal Calendar**: daily greeting, schedule summary, live Windows notifications (`UserNotificationListener`), Week/Month calendar views, and `.ics` calendar sync (including recurring events).
+- **Prayer Times**: offline solar calculation across 15 methods and 84 cities (plus auto-location via WinRT `Geolocator`), custom minute shifts, exact/10-min-early alerts, and optional media pause.
+- **Pomodoro Focus Timer**: configurable Focus / Short / Long intervals, 4-round session cycle strip, chime alerts (`PlaySoundW`), and daily focus tracking.
+- **Water Tracker**: animated water bottle fill, configurable sip/bottle sizes, active hours window, and snoozeable popup cards.
+- **To-Do List, Calendar & Microsoft Notes Split View**: quick task entry (`Title`, optional `HH:MM-HH:MM` time, `Daily` recurrence), pagination, 4–6 week calendar drawer, and a 4D spring-morphed Split To-Do + Notes workspace (`396×172` ↔ `644×252` DIP) integrated with **Microsoft OneNote** (COM `OneNote.Application`) and **Microsoft Sticky Notes** (`plum.sqlite` via `winsqlite3.dll`), featuring colored note cards, pin/copy/promote-to-task actions, inline editing (`Tab`, `Ctrl+S`, `Ctrl+V`, `Esc`), and one-click deep linking to the native Microsoft Notes app.
+- **File Shelf & Clipboard**: native OLE drag-and-drop intake & drag-out to Explorer/apps, plus persistent pinned/recent clipboard history.
+- **Global Shortcuts & HUDs**:
+  - `Ctrl + Alt + Space`: open Ask Intip overlay
+  - `Ctrl + Alt + T`: Smart OCR screen snip (native WinRT `OcrEngine`)
+  - Non-intrusive Volume, Brightness, Caps Lock, Input Language HUDs and interactive toast popups.
+- **Styles & Display Control**: `Classic` (concave top ears) & `Floating` styles, 4 themes (`Obsidian`, `Frosted Glass` via `HostBackdropBrush`, `Midnight`, `Warm Slate`), scales (`Auto`, `100%`, `115%`, `130%`, `150%`), minimal pill mode, living status ring & companion mascot, fullscreen auto-hide, multi-monitor picker with unplug fallback, mixed-DPI alignment, and automatic Windows reduced-motion support.
 
-**Prasyarat menjalankan `Intip.exe`:**
-- Windows 10 atau Windows 11 (64-bit)
-- [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/8.0)
+## Requirements
 
-Untuk membuka jendela pengaturan langsung saat dijalankan, gunakan argumen:
+- **Windows 10 or Windows 11** (64-bit) — automatically selects `Segoe Fluent Icons` on Windows 11 with clean `Segoe MDL2 Assets` fallback on Windows 10.
+- To build from source: [Rust toolchain](https://rustup.rs/) (`stable` MSVC or GNU x86_64 target, edition 2021).
 
-```powershell
-.\Intip.exe --settings
-```
-
-## Fitur
-
-Seluruh halaman dapat dipilih dan diurutkan ulang melalui jendela **Pengaturan -> Pages** sehingga hanya fitur yang Anda pakai yang tampil di notch.
-
-### Halaman Aktif Bawaan
-
-- **Musik & Lirik**: kontrol putar/jeda, lagu sebelumnya/berikutnya, pengatur volume sistem, dan lirik tersinkronisasi dari LRCLIB dengan opsi pengaturan jeda waktu (`Off`, `0.3 s`, `0.6 s`, `1 s`).
-- **Pomodoro**: pengatur waktu fokus dengan durasi `Focus`, `Short break`, dan `Long break` yang bisa disesuaikan.
-- **Pengingat Minum (Water)**: pelacak target minum harian (`1.5 L` sampai `3.0 L`), ukuran gelas/botol, dan pengingat berkala.
-- **To-Do**: daftar tugas harian dengan penanda prioritas dan opsi snooze pengingat (`5`, `10`, atau `15` menit).
-- **File Shelf & Clipboard**: area drag-and-drop berkas sementara dan riwayat clipboard hingga 50 item lengkap dengan fitur pin serta opsi menyimpan riwayat setelah restart.
-
-### Halaman Opsional (Aktifkan di Pengaturan -> Pages)
-
-- **Today**: ringkasan sapaan harian, agenda berikutnya, dan sisa tugas hari ini.
-- **Widgets**: 2 slot widget berdampingan yang bisa diisi dengan Cuaca (MET Norway), ringkasan minggu ini, jadwal sholat berikutnya, fokus hari ini, jam dunia, fase bulan, atau hitung mundur tanggal.
-- **Kalender**: tampilan `Month` atau `Week` dengan pilihan awal hari Senin/Minggu serta sinkronisasi tautan iCal (`.ics`) seperti Google Calendar.
-- **Jadwal Sholat**: perhitungan waktu sholat offline berbasis posisi matahari dengan pilihan metode perhitungan (`Kemenag`, `JAKIM`, `MUIS`, `MWL`, `ISNA`, `Egyptian`, `UmmAlQura`), pengingat tepat waktu atau 10 menit sebelumnya, serta opsi menjeda media saat waktu sholat tiba.
-- **Tools**: kalkulator ekspresi matematika, konversi satuan panjang/berat/data/suhu, konversi mata uang (kurs langsung via ExchangeRate-API), terjemahan cepat (MyMemory), dan catatan singkat.
-
-### Pintasan Global & Perilaku Layar
-
-- `Ctrl + Alt + Space`: membuka panel Quick Tools (kalkulator, konversi satuan/mata uang, terjemahan).
-- `Ctrl + Alt + T`: memilih area layar untuk menyalin teks menggunakan OCR bawaan Windows.
-- **Gaya & Tampilan**: pilihan bentuk `Classic` (menempel di tepi atas layar) atau `Floating`, 4 tema (`Obsidian`, `Frosted Glass`, `Midnight`, `Warm Slate`), skala ukuran (`Auto`, `100%`, `115%`, `130%`, `150%`), mode Minimal Notch, opsi maskot kecil, cincin status (air minum, tugas selesai, atau baterai), auto-hide saat aplikasi fullscreen berjalan, serta pemilihan monitor.
-
-## Menjalankan dan Membangun dari Source
-
-**Prasyarat:**
-- Windows 10 atau Windows 11
-- [.NET 8 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/8.0)
-
-Jalankan perintah berikut dari folder `app/` (di dalam `app/` terdapat `global.json` yang mengarahkan build ke .NET 8 SDK):
+## Running & Building from Source
 
 ```powershell
 git clone https://github.com/MichaelNasution/intip.git
 cd intip\app
-dotnet run --project Intip.csproj
+
+# Run tests
+cargo test
+
+# Run locally
+cargo run --release
+
+# Open Settings directly
+cargo run --release -- --settings
 ```
 
-Untuk membangun ulang file executable tunggal di `dist/Intip.exe`:
+The standalone executable is produced at `app\target\release\intip.exe` (zero runtime dependencies).
 
-```powershell
-cd app
-dotnet publish Intip.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o ..\dist
-```
+### Useful CLI Flags
 
-Jika Anda ingin membangun versi mandiri tanpa perlu memasang .NET 8 Desktop Runtime di komputer target, ubah `--self-contained false` menjadi `--self-contained true` (ukuran file hasil build akan jauh lebih besar).
+- `--settings`: opens the Settings window on launch.
+- `--screenshot <out.png> --state <state> [--style classic|floating]`: renders deterministic offscreen PNG snapshots (`closed`, `minimal`, `media`, `lyrics`, `expanded`, `shelf`, `todo`, `todo-calendar`, `todo-notes`, `todo-notes-edit`, `pomodoro`, `water`, `widgets`, `today`, `prayer`, `ask`, `ask-summarize`, `ask-translate`, `popup-water`, `popup-ocr`, `settings-general`, `settings-widgets`, `settings-todo`, `settings-prayer`, `settings-ask`, `settings-about`).
+- `--perf-log <perf.csv>`: records spring animation timing metrics during live sessions.
+- `--record-demo <out.mp4> [--ffmpeg <path>]`: renders a 60 fps Direct2D showcase video of the live notch state machine and Settings UI.
 
-## Struktur Proyek
+## Project Structure
 
 ```text
 intip/
-├── app/                # Source code C# (.NET 8 / WPF)
-│   ├── Models/         # Model data dan penyimpanan state lokal
-│   ├── Services/       # Utilitas matematika, cuaca, kurs, sholat, OCR, dan Win32 API
-│   └── Views/          # Jendela Pengaturan dan overlay snip OCR
-├── dist/               # File executable siap pakai (Intip.exe)
-├── docs/               # Aset dokumentasi (preview.png)
-├── CONTRIBUTING.md     # Panduan kontribusi open source
-└── LICENSE             # Lisensi MIT
+├── app/
+│   ├── Cargo.toml            # Zero external crates beyond windows = "0.58"
+│   └── src/
+│       ├── main.rs           # Win32 window loop, timers, hotkeys, message handlers
+│       ├── model.rs          # AppState, geometry/spring constants, stdlib JSON persistence
+│       ├── anim/             # Critically damped 480 Hz substep springs
+│       ├── notch/            # State machine & concave-ear geometry
+│       ├── platform/         # Direct2D/D3D11/DirectWrite, Composition, FrameClock, OLE DnD
+│       ├── services/         # Media SMTC, LRCLIB, Microsoft Notes, OCR, Gemini/Translate/Summarize, Prayer, Weather, iCal, FX
+│       ├── settings_ui.rs    # Borderless 15-tab Settings window
+│       ├── demo_video.rs     # 60 fps GPU Direct2D showcase recorder
+│       └── ui/               # Theme tokens, vector icons, mascot, and 10 notch pages
+├── docs/                     # Design system, animation & interaction specs
+├── .github/workflows/        # ci.yml (Windows test+build) & release.yml (GitHub Release on tags)
+├── CHANGELOG.md              # Full categorized changelog across versions
+├── RELEASE_NOTES.md          # Release notes published on GitHub Releases
+├── CONTRIBUTING.md           # Contribution guide
+└── LICENSE                   # MIT License
 ```
 
-## Berkontribusi
+## Contributing
 
-Proyek ini terbuka untuk kontribusi publik. Anda dapat melakukan fork repositori ini, membuat perubahan di branch baru, lalu mengajukan Pull Request. Setiap Pull Request akan ditinjau dan disetujui terlebih dahulu oleh maintainer sebelum digabung ke branch `main`.
+Contributions are welcome via Pull Requests! See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Baca panduan lengkapnya di [CONTRIBUTING.md](CONTRIBUTING.md).
+## License
 
-## Lisensi
-
-Dirilis di bawah lisensi MIT. Lihat berkas [LICENSE](LICENSE) untuk detail selengkapnya.
+Released under the [MIT License](LICENSE).
