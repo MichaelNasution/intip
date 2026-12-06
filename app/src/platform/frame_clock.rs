@@ -8,7 +8,7 @@ use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CREATE_WAITABLE_TIMER_MANUAL_RESET, TIMER_ALL_ACCESS,
 };
 
-/// Vblank-aligned QPC high-resolution frame clock (mirrors Nusa's frame pacing).
+/// Vblank-aligned QPC high-resolution frame clock.
 /// Automatically adapts to 60 / 120 / 144 / 165 Hz monitors (including multi-monitor & WM_DISPLAYCHANGE).
 /// When idle: timer is stopped -> 0 ticks, thread sleeps in MsgWaitForMultipleObjectsEx (~0% CPU).
 pub struct FrameClock {

@@ -7,9 +7,9 @@ pub struct ThemeTokens;
 
 impl ThemeTokens {
     pub const FONT_UI: &'static str = "Segoe UI";
-    pub const DOT_ACTIVE_W: f32 = 18.0;
-    pub const DOT_INACTIVE_W: f32 = 5.0;
-    pub const DOT_HEIGHT: f32 = 5.0;
+    pub const DOT_ACTIVE_W: f32 = 15.0;
+    pub const DOT_INACTIVE_W: f32 = 3.5;
+    pub const DOT_HEIGHT: f32 = 3.5;
     pub const DOT_GAP: f32 = 5.0;
 
     // 5 disciplined font scales
@@ -44,16 +44,15 @@ impl ThemeTokens {
     }
 
     pub fn text_primary() -> D2D1_COLOR_F {
-        rgba(241, 245, 249, 1.0)
+        rgba(248, 248, 248, 1.0)
     }
 
     pub fn text_secondary() -> D2D1_COLOR_F {
-        rgba(176, 187, 202, 1.0)
+        rgba(191, 191, 194, 1.0)
     }
 
     pub fn text_muted() -> D2D1_COLOR_F {
-        // #8A97AA: >= 5.5:1 against dark notch backgrounds & #1C1C1E
-        rgba(138, 151, 170, 1.0)
+        rgba(158, 158, 163, 1.0)
     }
 
     pub fn card_bg() -> D2D1_COLOR_F {
@@ -88,6 +87,22 @@ impl ThemeTokens {
         rgba(96, 165, 250, 1.0)
     }
 
+    pub fn accent_blue_fill() -> D2D1_COLOR_F {
+        rgba(37, 99, 235, 0.92)
+    }
+
+    pub fn accent_blue_soft() -> D2D1_COLOR_F {
+        rgba(96, 165, 250, 0.16)
+    }
+
+    pub fn accent_blue_border() -> D2D1_COLOR_F {
+        rgba(147, 197, 253, 0.55)
+    }
+
+    pub fn focus_ring() -> D2D1_COLOR_F {
+        rgba(96, 165, 250, 0.85)
+    }
+
     pub fn accent_amber() -> D2D1_COLOR_F {
         rgba(251, 191, 36, 1.0)
     }
@@ -97,7 +112,7 @@ impl ThemeTokens {
     }
 
     pub fn cta_bg() -> D2D1_COLOR_F {
-        rgba(241, 245, 249, 1.0)
+        rgba(248, 248, 248, 1.0)
     }
 
     pub fn cta_fg() -> D2D1_COLOR_F {
@@ -139,6 +154,16 @@ mod tests {
         (hi + 0.05) / (lo + 0.05)
     }
 
+    fn composite_over(fg: D2D1_COLOR_F, bg: D2D1_COLOR_F) -> D2D1_COLOR_F {
+        let base = composite_on_black(bg);
+        D2D1_COLOR_F {
+            r: fg.r * fg.a + base.r * (1.0 - fg.a),
+            g: fg.g * fg.a + base.g * (1.0 - fg.a),
+            b: fg.b * fg.a + base.b * (1.0 - fg.a),
+            a: 1.0,
+        }
+    }
+
     #[test]
     fn text_tokens_pass_wcag_aa_on_all_surfaces() {
         let bgs = [
@@ -152,6 +177,10 @@ mod tests {
             assert!(contrast(ThemeTokens::text_primary(), bg) >= 4.5);
             assert!(contrast(ThemeTokens::text_secondary(), bg) >= 4.5);
             assert!(contrast(ThemeTokens::text_muted(), bg) >= 4.5);
+            let active_surface = composite_over(ThemeTokens::accent_blue_fill(), bg);
+            assert!(contrast(ThemeTokens::text_primary(), active_surface) >= 4.5);
+            let soft_surface = composite_over(ThemeTokens::accent_blue_soft(), bg);
+            assert!(contrast(ThemeTokens::text_primary(), soft_surface) >= 4.5);
         }
     }
 }

@@ -133,7 +133,13 @@ pub fn start_media_watcher(hwnd_raw: isize, msg_id: u32) {
                 }
             }
 
-            let wait_ms = if sess.is_playing { 1000 } else { 2500 };
+            let wait_ms = if sess.is_playing {
+                1000
+            } else if sess.found {
+                4000
+            } else {
+                15000
+            };
             if let Ok(mut dirty) = wake.0.lock() {
                 *dirty = false;
                 let (guard, _) = wake

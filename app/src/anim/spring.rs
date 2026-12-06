@@ -1,9 +1,9 @@
-/// Exact critically damped spring parameters extracted from nusa.exe v1.3.1.0:
-/// - OPEN:  0x14009603c (k=260.0), 0x14009601e (c=32.2)
-/// - CLOSE: 0x140096031 (k=520.0), 0x140096014 (c=45.6)
-/// - SNAP:  0x140095fcd (k=700.0), 0x140095fd9 (c=52.9)
-/// - FAST:  0x14005dcd2 (dt *= 1.35)
-/// - EPS:   0x14005dd2e (pos < 0.002), 0x14005dd3e (vel < 0.05)
+/// Critically damped harmonic spring constants (`c = 2 * sqrt(k)`):
+/// - OPEN:  `k=260.0`, `c=32.2`
+/// - CLOSE: `k=520.0`, `c=45.6`
+/// - SNAP:  `k=700.0`, `c=52.9`
+/// - FAST:  `dt *= 1.35`
+/// - EPS:   `pos < 0.002`, `vel < 0.05`
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpringParams {
     pub k: f32,
@@ -39,7 +39,7 @@ impl Spring {
         (self.pos - self.target).abs() < POS_EPS && self.vel.abs() < VEL_EPS
     }
 
-    /// Semi-implicit Euler matching 0x14005dcc8 with fixed-max substep for refresh-rate invariance.
+    /// Semi-implicit Euler spring integration with fixed-max substep for refresh-rate invariance.
     /// Returns `true` once settled.
     pub fn step(&mut self, dt: f32, p: SpringParams, fast: bool) -> bool {
         self.step_scaled_tol(dt, p, fast, POS_EPS, VEL_EPS)
@@ -75,7 +75,7 @@ impl Spring {
         }
     }
 
-    /// Automatic Nusa open/close parameter selection: OPEN if target >= pos else CLOSE.
+    /// Automatic open/close parameter selection: OPEN if target >= pos else CLOSE.
     pub fn step_open_close(&mut self, dt: f32, fast: bool) -> bool {
         let p = if self.target >= self.pos { OPEN } else { CLOSE };
         self.step(dt, p, fast)

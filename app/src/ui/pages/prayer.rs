@@ -1,32 +1,33 @@
 use crate::model::AppState;
-use crate::platform::gfx::{rgba, D2dCanvas, FontWeight, TextAlign};
+use crate::platform::gfx::{D2dCanvas, FontWeight, TextAlign};
 use crate::services;
 use crate::ui::theme::ThemeTokens;
 
 pub fn draw(canvas: &D2dCanvas<'_>, state: &AppState, x: f32, y: f32, w: f32, _h: f32) {
     let s = &state.settings;
-    let sched = services::compute_prayer_times(s.prayer_lat, s.prayer_lon, &s.prayer_method);
-    let (next, rem) = services::next_prayer(&sched);
+    let sched = services::compute_prayer_times_shifted(s.prayer_lat, s.prayer_lon, &s.prayer_method, s.prayer_shifts);
+    let (next, rem, is_tomorrow) = services::next_prayer_with_tomorrow(&sched);
 
     canvas.draw_text(
-        &format!("{} - {}", s.prayer_city.to_uppercase(), s.prayer_method.to_uppercase()),
+        &format!("{} · {}", s.prayer_city.to_uppercase(), s.prayer_method.to_uppercase()),
         x,
         y + 2.0,
         w * 0.65,
         14.0,
-        9.5,
+        ThemeTokens::FONT_XS,
         FontWeight::Bold,
         TextAlign::Left,
         false,
         ThemeTokens::text_muted(),
     );
+    let next_tag = if is_tomorrow { "Next, tomorrow" } else { "Next" };
     canvas.draw_text(
-        &format!("{} {}", next.name, next.hhmm()),
+        &format!("{next_tag}: {} · {}", next.name, next.hhmm()),
         x,
         y + 18.0,
-        w * 0.65,
+        w * 0.68,
         22.0,
-        ThemeTokens::FONT_LG + 1.0,
+        ThemeTokens::FONT_LG,
         FontWeight::Bold,
         TextAlign::Left,
         false,
@@ -34,9 +35,9 @@ pub fn draw(canvas: &D2dCanvas<'_>, state: &AppState, x: f32, y: f32, w: f32, _h
     );
     canvas.draw_text(
         &format!("in {}h {:02}m", rem / 60, rem % 60),
-        x + w * 0.6,
+        x + w * 0.68,
         y + 20.0,
-        w * 0.4,
+        w * 0.32,
         20.0,
         ThemeTokens::FONT_SM,
         FontWeight::SemiBold,
@@ -50,26 +51,29 @@ pub fn draw(canvas: &D2dCanvas<'_>, state: &AppState, x: f32, y: f32, w: f32, _h
     let cw = (w - gap * 4.0) / 5.0;
     for (idx, p) in sched.iter().enumerate() {
         let px = x + idx as f32 * (cw + gap);
-        let is_next = p.name == next.name;
+        let is_next = !is_tomorrow && p.name == next.name;
         canvas.fill_rounded_rect(
             px,
             strip_y,
             cw,
             46.0,
             ThemeTokens::RADIUS_MD,
-            if is_next { rgba(96, 165, 250, 0.16) } else { rgba(255, 255, 255, 0.05) },
+            if is_next { ThemeTokens::accent_blue_soft() } else { ThemeTokens::card_bg() },
         );
+        if is_next {
+            canvas.draw_rounded_rect(px, strip_y, cw, 46.0, ThemeTokens::RADIUS_MD, 1.0, ThemeTokens::accent_blue_border());
+        }
         canvas.draw_text(
             p.name,
             px,
             strip_y + 6.0,
             cw,
             14.0,
-            9.5,
+            ThemeTokens::FONT_XS,
             FontWeight::SemiBold,
             TextAlign::Center,
             false,
-            if is_next { rgba(147, 197, 253, 1.0) } else { ThemeTokens::text_secondary() },
+            if is_next { ThemeTokens::text_primary() } else { ThemeTokens::text_secondary() },
         );
         canvas.draw_text(
             &p.hhmm(),

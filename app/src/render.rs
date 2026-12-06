@@ -5,12 +5,40 @@ use crate::platform::gfx::{rgba, D2dCanvas, FontWeight, TextAlign};
 use crate::services;
 use crate::time_util::LocalDateTime;
 use crate::ui::icons;
-use crate::ui::pages::{self, draw_mascot, hit_hover};
+use crate::ui::mascot::draw_mascot;
+use crate::ui::pages::{self, hit_hover, PopupCardState};
 use crate::ui::theme::ThemeTokens;
 
 pub use crate::ui::pages::{HitRegion, HudKind, NotchAction, NotchRuntime};
 
-/// Draws the cached Compact Pill surface centered inside the compact clip.
+fn draw_popup_btn(
+    canvas: &D2dCanvas<'_>,
+    rt: &NotchRuntime,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    label: &str,
+    primary: bool,
+    accent: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+    action: NotchAction,
+    hits: &mut Vec<HitRegion>,
+) {
+    let hov = hit_hover(rt, x, y, w, h);
+    let bg = if primary {
+        accent
+    } else if hov {
+        ThemeTokens::pill_bg_active()
+    } else {
+        ThemeTokens::pill_bg()
+    };
+    let fg = if primary { rgba(12, 16, 24, 1.0) } else { ThemeTokens::text_primary() };
+    canvas.fill_rounded_rect(x, y, w, h, h * 0.5, bg);
+    canvas.draw_text(label, x, y, w, h, ThemeTokens::FONT_XS, FontWeight::SemiBold, TextAlign::Center, false, fg);
+    hits.push(HitRegion { x, y, w, h, action });
+}
+
+/// Draws the cached Compact Pill surface (including interactive `310x60` PopupCard) centered inside the compact clip.
 pub fn draw_compact_surface(
     canvas: &D2dCanvas<'_>,
     state: &AppState,
@@ -18,10 +46,82 @@ pub fn draw_compact_surface(
     compact_kind: CompactKind,
     pill_w: f32,
     pill_h: f32,
-) {
+) -> Vec<HitRegion> {
+    let mut hits = Vec::new();
     let s = &state.settings;
     let x0 = (COMPACT_SURF_W - pill_w) * 0.5;
     let y0 = 0.0;
+
+    if compact_kind == CompactKind::Peek {
+        return hits;
+    }
+
+    if compact_kind == CompactKind::PopupCard {
+        if let Some(ref card) = rt.popup_card {
+            let cy = y0 + pill_h * 0.5;
+            match card {
+                PopupCardState::WaterDrink { next_ml } => {
+                    canvas.fill_circle(x0 + 25.0, cy, 14.0, rgba(56, 189, 248, 0.16));
+                    icons::draw_water_droplet_icon(canvas, x0 + 25.0, cy, 0.85, ThemeTokens::accent_blue());
+                    canvas.draw_text("Time to Drink", x0 + 46.0, y0 + 11.0, 128.0, 18.0, ThemeTokens::FONT_SM, FontWeight::Bold, TextAlign::Left, false, ThemeTokens::text_primary());
+                    canvas.draw_text(&format!("Drink {next_ml} ml"), x0 + 46.0, y0 + 30.0, 128.0, 16.0, ThemeTokens::FONT_XS, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_secondary());
+                    draw_popup_btn(canvas, rt, x0 + pill_w - 118.0, cy - 13.0, 52.0, 26.0, "Snooze", false, ThemeTokens::accent_blue(), NotchAction::PopupWaterSnooze, &mut hits);
+                    draw_popup_btn(canvas, rt, x0 + pill_w - 61.0, cy - 13.0, 50.0, 26.0, "Drank", true, ThemeTokens::accent_blue(), NotchAction::PopupWaterDrank, &mut hits);
+                }
+                PopupCardState::WaterRefill => {
+                    canvas.fill_circle(x0 + 25.0, cy, 14.0, rgba(56, 189, 248, 0.16));
+                    icons::draw_water_droplet_icon(canvas, x0 + 25.0, cy, 0.85, ThemeTokens::accent_amber());
+                    canvas.draw_text("Time to Refill", x0 + 46.0, y0 + 11.0, 180.0, 18.0, ThemeTokens::FONT_SM, FontWeight::Bold, TextAlign::Left, false, ThemeTokens::text_primary());
+                    canvas.draw_text("Your bottle is probably empty", x0 + 46.0, y0 + 30.0, 182.0, 16.0, ThemeTokens::FONT_XS, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_secondary());
+                    draw_popup_btn(canvas, rt, x0 + pill_w - 72.0, cy - 13.0, 60.0, 26.0, "Refilled", true, ThemeTokens::accent_blue(), NotchAction::PopupWaterRefilled, &mut hits);
+                }
+                PopupCardState::TodoReminder { idx, title, subtitle } => {
+                    canvas.fill_circle(x0 + 25.0, cy, 14.0, rgba(52, 211, 153, 0.16));
+                    icons::draw_check_icon(canvas, x0 + 25.0, cy, 1.35, 2.0, ThemeTokens::accent_green());
+                    canvas.draw_text(title, x0 + 46.0, y0 + 11.0, 144.0, 18.0, ThemeTokens::FONT_SM, FontWeight::Bold, TextAlign::Left, false, ThemeTokens::text_primary());
+                    canvas.draw_text(subtitle, x0 + 46.0, y0 + 30.0, 144.0, 16.0, ThemeTokens::FONT_XS, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_secondary());
+                    draw_popup_btn(canvas, rt, x0 + pill_w - 110.0, cy - 13.0, 46.0, 26.0, "Later", false, ThemeTokens::accent_green(), NotchAction::PopupTodoLater(*idx), &mut hits);
+                    draw_popup_btn(canvas, rt, x0 + pill_w - 59.0, cy - 13.0, 48.0, 26.0, "Done", true, ThemeTokens::accent_green(), NotchAction::PopupTodoDone(*idx), &mut hits);
+                }
+                PopupCardState::OcrResult { lines, text } => {
+                    canvas.fill_circle(x0 + 25.0, cy, 14.0, rgba(96, 165, 250, 0.16));
+                    canvas.draw_fluent_icon(icons::OCR, x0 + 11.0, cy - 14.0, 28.0, 28.0, 13.0, ThemeTokens::accent_blue());
+                    let title = if *lines <= 1 { "Copied 1 line".into() } else { format!("Copied {lines} lines") };
+                    canvas.draw_text(&title, x0 + 46.0, y0 + 11.0, 138.0, 18.0, ThemeTokens::FONT_SM, FontWeight::Bold, TextAlign::Left, false, ThemeTokens::text_primary());
+                    canvas.draw_text("Smart OCR · Clipboard", x0 + 46.0, y0 + 30.0, 138.0, 16.0, ThemeTokens::FONT_XS, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_secondary());
+                    draw_popup_btn(canvas, rt, x0 + pill_w - 118.0, cy - 13.0, 106.0, 26.0, "Ask about this text", true, ThemeTokens::accent_blue(), NotchAction::PopupAskWithText(text.clone()), &mut hits);
+                }
+                PopupCardState::AppNotification { app, title, body, show_preview } => {
+                    canvas.fill_circle(x0 + 25.0, cy, 14.0, rgba(52, 211, 153, 0.16));
+                    canvas.draw_fluent_icon(icons::TODAY, x0 + 11.0, cy - 14.0, 28.0, 28.0, 13.0, ThemeTokens::accent_green());
+                    let top_line = if *show_preview && !title.is_empty() {
+                        format!("{app} · {title}")
+                    } else {
+                        app.clone()
+                    };
+                    let sub_line = if *show_preview && !body.is_empty() {
+                        body.as_str()
+                    } else {
+                        "New notification"
+                    };
+                    canvas.draw_text(&top_line, x0 + 46.0, y0 + 11.0, pill_w - 86.0, 18.0, ThemeTokens::FONT_SM, FontWeight::Bold, TextAlign::Left, false, ThemeTokens::text_primary());
+                    canvas.draw_text(sub_line, x0 + 46.0, y0 + 30.0, pill_w - 86.0, 16.0, ThemeTokens::FONT_XS, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_secondary());
+                    canvas.draw_fluent_icon(icons::CLOSE, x0 + pill_w - 30.0, y0 + 16.0, 20.0, 28.0, 9.0, ThemeTokens::text_muted());
+                    hits.push(HitRegion { x: x0 + pill_w - 32.0, y: y0, w: 32.0, h: pill_h, action: NotchAction::PopupDismiss });
+                    hits.push(HitRegion { x: x0, y: y0, w: pill_w - 32.0, h: pill_h, action: NotchAction::PopupOpenToday });
+                }
+                PopupCardState::PomodoroTransition { title, subtitle } => {
+                    canvas.fill_circle(x0 + 25.0, cy, 14.0, rgba(248, 113, 113, 0.16));
+                    canvas.draw_fluent_icon(icons::POMODORO, x0 + 11.0, cy - 14.0, 28.0, 28.0, 13.0, ThemeTokens::accent_rose());
+                    canvas.draw_text(title, x0 + 46.0, y0 + 11.0, pill_w - 86.0, 18.0, ThemeTokens::FONT_SM, FontWeight::Bold, TextAlign::Left, false, ThemeTokens::text_primary());
+                    canvas.draw_text(subtitle, x0 + 46.0, y0 + 30.0, pill_w - 86.0, 16.0, ThemeTokens::FONT_XS, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_secondary());
+                    hits.push(HitRegion { x: x0, y: y0, w: pill_w, h: pill_h, action: NotchAction::PopupDismiss });
+                }
+            }
+            hits.push(HitRegion { x: x0, y: y0, w: pill_w, h: pill_h, action: NotchAction::PopupDismiss });
+            return hits;
+        }
+    }
 
     if let Some(ref hud) = rt.hud_message {
         match hud {
@@ -122,41 +222,6 @@ pub fn draw_compact_surface(
                     if *on { ThemeTokens::accent_green() } else { ThemeTokens::text_muted() },
                 );
             }
-            HudKind::Notification { app, title, body } => {
-                canvas.fill_circle(x0 + 23.0, y0 + pill_h * 0.5, 7.5, ThemeTokens::accent_green());
-                canvas.draw_fluent_icon(icons::CHECK, x0 + 15.5, y0, 15.0, pill_h, 8.5, rgba(0, 0, 0, 1.0));
-                let summary = if body.is_empty() {
-                    if title.is_empty() { app.clone() } else { title.clone() }
-                } else if title.is_empty() {
-                    format!("{app}: {body}")
-                } else {
-                    format!("{title}: {body}")
-                };
-                canvas.draw_text(
-                    &summary,
-                    x0 + 36.0,
-                    y0,
-                    (pill_w - 72.0).max(80.0),
-                    pill_h,
-                    ThemeTokens::FONT_SM,
-                    FontWeight::SemiBold,
-                    TextAlign::Left,
-                    false,
-                    ThemeTokens::text_primary(),
-                );
-                canvas.draw_text(
-                    "•••",
-                    x0 + pill_w - 34.0,
-                    y0,
-                    22.0,
-                    pill_h,
-                    ThemeTokens::FONT_XS,
-                    FontWeight::Bold,
-                    TextAlign::Right,
-                    false,
-                    ThemeTokens::text_muted(),
-                );
-            }
             HudKind::Text(msg) => {
                 canvas.fill_circle(x0 + 20.0, y0 + pill_h * 0.5, 3.0, ThemeTokens::accent_green());
                 canvas.draw_text(
@@ -173,22 +238,16 @@ pub fn draw_compact_surface(
                 );
             }
         }
-        return;
+        return hits;
     }
 
     if compact_kind == CompactKind::Lyrics {
-        if let Some((r, g, b)) = rt.album_dominant_rgb {
-            canvas.draw_bottom_ambient_glow(x0, y0, pill_w, pill_h, r, g, b, 0.36);
+        if rt.album_art_bgra.is_some() {
+            if let Some((r, g, b)) = rt.album_dominant_rgb {
+                canvas.draw_bottom_ambient_glow(x0, y0, pill_w, pill_h, r, g, b, 0.36);
+            }
         }
-        canvas.draw_fluent_icon(
-            icons::LYRICS_FILLED,
-            x0 + 16.0,
-            y0,
-            16.0,
-            pill_h,
-            11.0,
-            rgba(255, 255, 255, 0.72),
-        );
+        canvas.draw_fluent_icon(icons::MUSIC, x0 + 8.0, y0, 26.0, pill_h, 13.0, ThemeTokens::text_secondary());
         let line = rt.active_lyric_text().unwrap_or_else(|| {
             match rt.lyrics_state {
                 services::LyricsState::Loading => "Loading lyrics...",
@@ -208,14 +267,14 @@ pub fn draw_compact_surface(
             false,
             rgba(248, 250, 252, 0.96),
         );
-        return;
+        return hits;
     }
 
     if compact_kind == CompactKind::Minimal {
         if s.status_ring_mode != "None" {
             draw_status_ring(canvas, state, x0 + pill_w - 22.0, y0 + pill_h * 0.5);
         }
-        return;
+        return hits;
     }
 
     // Idle & Media compact pills
@@ -223,7 +282,16 @@ pub fn draw_compact_surface(
         draw_status_ring(canvas, state, x0 + 22.0, y0 + pill_h * 0.5);
     }
     if s.mascot_type != "None" {
-        draw_mascot(canvas, &s.mascot_type, x0 + 40.0, y0 + pill_h * 0.5);
+        draw_mascot(
+            canvas,
+            &s.mascot_type,
+            x0 + 40.0,
+            y0 + pill_h * 0.5,
+            rt.hover_x,
+            rt.hover_y,
+            rt.is_playing,
+            rt.mascot_phase_ms(),
+        );
     }
 
     if s.show_date_time {
@@ -235,7 +303,7 @@ pub fn draw_compact_surface(
                 y0,
                 (pill_w - 86.0).max(52.0),
                 pill_h,
-                ThemeTokens::FONT_SM + 0.5,
+                15.0,
                 FontWeight::Bold,
                 TextAlign::Center,
                 false,
@@ -256,6 +324,7 @@ pub fn draw_compact_surface(
             );
         }
     }
+    hits
 }
 
 pub fn draw_expanded_surface_at(
@@ -270,12 +339,14 @@ pub fn draw_expanded_surface_at(
 ) -> Vec<HitRegion> {
     let mut hits = Vec::new();
     let s = &state.settings;
-    let bar_h = 30.0;
+    let raised_header =
+        matches!(page_id, "Music" | "Shelf" | "Todo") && !rt.todo_show_calendar && !rt.todo_show_notes;
+    let bar_h = if raised_header { 54.0 } else { 30.0 };
     let lyrics_split = page_id == "Music" && rt.show_lyrics_inline && s.show_lyrics;
 
-    if page_id == "Music" {
+    if page_id == "Music" && rt.album_art_bgra.is_some() {
         if let Some((r, g, b)) = rt.album_dominant_rgb {
-            let glow_alpha = if lyrics_split { 0.44 } else { 0.24 };
+            let glow_alpha = if lyrics_split { 0.75 } else { 0.42 };
             canvas.draw_bottom_ambient_glow(ox, 0.0, surf_w, surf_h, r, g, b, glow_alpha);
         }
     }
@@ -294,7 +365,7 @@ pub fn draw_expanded_surface_at(
     }
 
     if !lyrics_split {
-        let mut lx = ox + 18.0;
+        let mut lx = ox + if raised_header { 32.0 } else { 18.0 };
         if page_id == "Todo" {
             let w_todo = canvas.measure_text_width("Todo", ThemeTokens::FONT_SM + 0.5, FontWeight::Bold);
             canvas.draw_text(
@@ -321,7 +392,23 @@ pub fn draw_expanded_surface_at(
                 false,
                 ThemeTokens::accent_green(),
             );
-            lx += w_todo + 36.0;
+            if rt.todo_show_notes {
+                canvas.draw_text(
+                    "· Notes",
+                    lx + w_todo + 28.0,
+                    0.0,
+                    58.0,
+                    bar_h,
+                    ThemeTokens::FONT_SM + 0.5,
+                    FontWeight::Bold,
+                    TextAlign::Left,
+                    false,
+                    rgba(250, 204, 21, 1.0),
+                );
+                lx += w_todo + 78.0;
+            } else {
+                lx += w_todo + 36.0;
+            }
         } else if page_id == "Shelf" {
             canvas.draw_text(
                 "Shelf",
@@ -358,7 +445,16 @@ pub fn draw_expanded_surface_at(
         }
 
         if s.mascot_type != "None" {
-            draw_mascot(canvas, &s.mascot_type, lx + 6.0, bar_h * 0.5);
+            draw_mascot(
+                canvas,
+                &s.mascot_type,
+                lx + 6.0,
+                bar_h * 0.5,
+                rt.hover_x - ox,
+                rt.hover_y,
+                rt.is_playing,
+                rt.mascot_phase_ms(),
+            );
         }
 
         // Centered header: status ring + regular date + bold time
@@ -366,9 +462,9 @@ pub fn draw_expanded_surface_at(
             let now = LocalDateTime::now();
             let date_str = now.format_notch_date();
             let time_str = now.format_hhmm();
-            let date_w = canvas.measure_text_width(&date_str, ThemeTokens::FONT_SM, FontWeight::Normal);
-            let time_w = canvas.measure_text_width(&time_str, ThemeTokens::FONT_SM, FontWeight::Bold);
-            let ring_w = if s.status_ring_mode != "None" { 18.0 } else { 0.0 };
+            let date_w = canvas.measure_text_width(&date_str, 13.0, FontWeight::Normal);
+            let time_w = canvas.measure_text_width(&time_str, 13.0, FontWeight::Bold);
+            let ring_w = if s.status_ring_mode != "None" { 23.0 } else { 0.0 };
             let total_w = ring_w + date_w + 6.0 + time_w;
             let hx = ox + (surf_w - total_w) * 0.5;
             if ring_w > 0.0 {
@@ -380,7 +476,7 @@ pub fn draw_expanded_surface_at(
                 0.0,
                 date_w + 4.0,
                 bar_h,
-                ThemeTokens::FONT_SM,
+                13.0,
                 FontWeight::Normal,
                 TextAlign::Left,
                 false,
@@ -392,7 +488,7 @@ pub fn draw_expanded_surface_at(
                 0.0,
                 time_w + 4.0,
                 bar_h,
-                ThemeTokens::FONT_SM,
+                13.0,
                 FontWeight::Bold,
                 TextAlign::Left,
                 false,
@@ -400,8 +496,8 @@ pub fn draw_expanded_surface_at(
             );
         }
 
-        if draw_static_eq && page_id != "Music" && page_id != "Shelf" && rt.is_playing {
-            draw_static_equalizer(canvas, ox + surf_w - 34.0, bar_h * 0.5, true);
+        if draw_static_eq && page_id != "Shelf" && rt.is_playing {
+            draw_static_equalizer(canvas, ox + surf_w - 47.0, bar_h * 0.5, true);
         }
 
         if rt.pomo_running && page_id != "Pomodoro" {
@@ -424,10 +520,13 @@ pub fn draw_expanded_surface_at(
     }
 
     // Active page stage
-    let stage_x = ox + 18.0;
-    let stage_w = surf_w - 36.0;
-    let (stage_y, dots_h, stage_h) = if lyrics_split {
-        (10.0, 22.0, (surf_h - 24.0).max(120.0))
+    let side_pad = if lyrics_split { 22.0 } else if raised_header { 32.0 } else { 18.0 };
+    let stage_x = ox + side_pad;
+    let stage_w = surf_w - 2.0 * side_pad;
+    let (stage_y, dots_h, stage_h) = if page_id == "Music" {
+        (24.0, 22.0, surf_h - 34.0)
+    } else if raised_header {
+        (50.0, 22.0, surf_h - 68.0)
     } else {
         (bar_h + 2.0, 24.0, (surf_h - bar_h - 28.0).max(80.0))
     };
@@ -438,7 +537,7 @@ pub fn draw_expanded_surface_at(
         "Water" => pages::water::draw(canvas, state, rt, stage_x, stage_y, stage_w, stage_h, &mut hits),
         "Todo" => pages::todo::draw(canvas, state, rt, stage_x, stage_y, stage_w, stage_h, &mut hits),
         "Shelf" => pages::shelf::draw(canvas, state, rt, stage_x, stage_y, stage_w, stage_h, &mut hits),
-        "Today" => pages::today::draw(canvas, state, stage_x, stage_y, stage_w, stage_h),
+        "Today" => pages::today::draw(canvas, state, rt, stage_x, stage_y, stage_w, stage_h, &mut hits),
         "Widgets" => pages::widgets::draw(canvas, state, stage_x, stage_y, stage_w, stage_h),
         "Calendar" => pages::calendar::draw(canvas, state, rt, stage_x, stage_y, stage_w, stage_h, &mut hits),
         "Prayer" => pages::prayer::draw(canvas, state, stage_x, stage_y, stage_w, stage_h),
@@ -480,7 +579,8 @@ pub fn draw_expanded_surface_at(
         }
     }
 
-    let dots_y = surf_h - dots_h - 4.0;
+    let nav_t = rt.dots_hover_t.clamp(0.0, 1.0);
+    let dots_y = surf_h - dots_h * 0.5 - 7.0 + 16.0 * nav_t;
     if !lyrics_split || rt.dots_hover_t > 0.02 {
         draw_page_dots(canvas, state, rt, page_id, ox, dots_y, surf_w, dots_h, &mut hits);
     }
@@ -490,7 +590,7 @@ pub fn draw_expanded_surface_at(
         x: ox + 12.0,
         y: 0.0,
         w: surf_w - 24.0,
-        h: if lyrics_split { 14.0 } else { bar_h },
+        h: if lyrics_split { 14.0 } else { 30.0 },
         action: NotchAction::ToggleExpand,
     });
 
@@ -536,7 +636,13 @@ pub fn draw_offscreen_state(
     let sy = if classic { 0.0 } else { 10.0 };
     let r = geom.radius;
     let bg = ThemeTokens::notch_bg(&state.settings.theme_style);
-    let b_alpha = if state.settings.frosted_glass { 0.16 } else { 0.10 };
+    let b_alpha = if state.settings.frosted_glass {
+        0.16
+    } else if classic {
+        0.0
+    } else {
+        0.12
+    };
     let border = rgba(255, 255, 255, b_alpha);
 
     if classic {
@@ -562,7 +668,7 @@ pub fn draw_offscreen_state(
                 let tx = windows::Foundation::Numerics::Matrix3x2::translation(offset_x, sy);
                 canvas.ctx.SetTransform(&tx);
             }
-            draw_compact_surface(canvas, state, rt, compact_kind, geom.w, geom.h);
+            let _ = draw_compact_surface(canvas, state, rt, compact_kind, geom.w, geom.h);
             if compact_kind == CompactKind::Media {
                 unsafe {
                     let tx = windows::Foundation::Numerics::Matrix3x2::translation(sx, sy);
@@ -685,9 +791,9 @@ fn draw_page_dots(
             col.a *= alpha;
             canvas.fill_rounded_rect(cx, cy, dw, ThemeTokens::DOT_HEIGHT, ThemeTokens::DOT_HEIGHT * 0.5, col);
             hits.push(HitRegion {
-                x: cx - 3.0,
+                x: cx - 2.0,
                 y,
-                w: dw + 6.0,
+                w: dw + 4.0,
                 h,
                 action: NotchAction::SelectPage(id.clone()),
             });
@@ -699,10 +805,13 @@ fn draw_page_dots(
 fn draw_status_ring(canvas: &D2dCanvas<'_>, state: &AppState, cx: f32, cy: f32) {
     let s = &state.settings;
     let mut show_bolt = false;
+    let mut show_drop = false;
+    let mut show_check = false;
     let (progress, color) = match s.status_ring_mode.as_str() {
         "Tasks" => {
             let total = state.todos.len().max(1) as f32;
             let done = state.todos.iter().filter(|t| t.is_done).count() as f32;
+            show_check = !state.todos.is_empty() && done >= total;
             (done / total, ThemeTokens::accent_green())
         }
         "Battery" => {
@@ -717,14 +826,21 @@ fn draw_status_ring(canvas: &D2dCanvas<'_>, state: &AppState, cx: f32, cy: f32) 
             };
             (pct as f32 / 100.0, col)
         }
-        _ => (
-            (s.water_consumed_ml as f32 / s.water_goal_ml() as f32).clamp(0.0, 1.0),
-            ThemeTokens::accent_green(),
-        ),
+        _ => {
+            show_drop = true;
+            (
+                (s.water_consumed_ml as f32 / s.water_goal_ml() as f32).clamp(0.0, 1.0),
+                ThemeTokens::accent_blue(),
+            )
+        }
     };
-    canvas.draw_arc_ring(cx, cy, 5.6, 1.8, progress.max(0.08), color, rgba(255, 255, 255, 0.18));
+    canvas.draw_arc_ring(cx, cy, 7.4, 2.2, progress.max(0.08), color, rgba(255, 255, 255, 0.18));
     if show_bolt {
-        canvas.draw_fluent_icon(icons::LIGHTNING, cx - 4.0, cy - 4.0, 8.0, 8.0, 5.5, color);
+        icons::draw_lightning_icon(canvas, cx, cy, 0.85, color);
+    } else if show_drop {
+        icons::draw_water_droplet_icon(canvas, cx, cy, 0.34, color);
+    } else if show_check {
+        icons::draw_check_icon(canvas, cx, cy, 0.72, 1.2, color);
     }
 }
 
@@ -751,15 +867,8 @@ fn draw_static_equalizer(canvas: &D2dCanvas<'_>, x: f32, cy: f32, playing: bool)
 mod tests {
     use super::*;
     use crate::model::{ClipboardEntry, TodoItem};
+    use crate::platform::compositor::{COMPACT_SURF_H, COMPACT_SURF_W};
     use crate::platform::gfx::GfxDevice;
-    use windows::Foundation::Numerics::Matrix3x2;
-    use windows::Win32::Graphics::Direct2D::Common::{
-        D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_SIZE_U,
-    };
-    use windows::Win32::Graphics::Direct2D::{
-        D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    };
-    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
     fn eval_page_hits(state: &AppState, rt: &NotchRuntime, page_id: &str, w: f32, h: f32) -> Vec<HitRegion> {
         unsafe {
@@ -768,42 +877,15 @@ mod tests {
             );
         }
         let gfx = GfxDevice::new().expect("GfxDevice");
-        let props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        gfx.eval_canvas(
+            crate::platform::compositor::PAGE_SURF_W,
+            crate::platform::compositor::PAGE_SURF_H,
+            |canvas| {
+                let ox = (crate::platform::compositor::PAGE_SURF_W - w) * 0.5;
+                draw_expanded_surface_at(canvas, state, rt, page_id, ox, w, h, false)
             },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
-            ..Default::default()
-        };
-        let bmp = unsafe {
-            gfx.offscreen_ctx
-                .CreateBitmap(D2D_SIZE_U { width: 520, height: 202 }, None, 0, &props)
-                .unwrap()
-        };
-        unsafe {
-            gfx.offscreen_ctx.SetTarget(&bmp);
-            gfx.offscreen_ctx.SetDpi(96.0, 96.0);
-            gfx.offscreen_ctx.BeginDraw();
-            gfx.offscreen_ctx.SetTransform(&Matrix3x2::identity());
-            gfx.offscreen_ctx.Clear(Some(&rgba(0, 0, 0, 1.0)));
-        }
-        let canvas = D2dCanvas {
-            ctx: &gfx.offscreen_ctx,
-            factory: &gfx.d2d_factory,
-            dwrite: &gfx.dwrite,
-            round_stroke: &gfx.round_stroke,
-            dashed_stroke: &gfx.dashed_stroke,
-        };
-        let ox = (520.0 - w) * 0.5;
-        let hits = draw_expanded_surface_at(&canvas, state, rt, page_id, ox, w, h, false);
-        unsafe {
-            let _ = gfx.offscreen_ctx.EndDraw(None, None);
-            gfx.offscreen_ctx.SetTarget(None);
-        }
-        hits
+        )
+        .expect("eval_canvas")
     }
 
     #[test]
@@ -813,7 +895,7 @@ mod tests {
         let mut rt = NotchRuntime::new(&st, false);
 
         // 1. Idle Music: NO MediaScrub when has_media_session == false; header ToggleExpand MUST exist
-        let idle_hits = eval_page_hits(&st, &rt, "Music", 400.0, 180.0);
+        let idle_hits = eval_page_hits(&st, &rt, "Music", 396.0, 172.0);
         assert!(
             !idle_hits.iter().any(|h| matches!(h.action, NotchAction::MediaScrub { .. })),
             "MediaScrub must not be clickable when nothing is playing"
@@ -831,13 +913,15 @@ mod tests {
                     | NotchAction::MediaNext
                     | NotchAction::ToggleVolumePopover
             ) {
-                assert!(h.y + h.h <= 152.0, "Music control collides with dots hover strip: {h:?}");
+                for dot in idle_hits.iter().filter(|hit| matches!(hit.action, NotchAction::SelectPage(_))) {
+                    assert!(h.y + h.h <= dot.y, "Music control overlaps navigation: {h:?}, {dot:?}");
+                }
             }
         }
 
         // 2. When show_lyrics is false in Settings, ToggleLyrics hit must NOT be emitted
         st.settings.show_lyrics = false;
-        let no_lyr_hits = eval_page_hits(&st, &rt, "Music", 400.0, 180.0);
+        let no_lyr_hits = eval_page_hits(&st, &rt, "Music", 396.0, 172.0);
         assert!(!no_lyr_hits.iter().any(|h| matches!(h.action, NotchAction::ToggleLyrics)));
 
         // 3. Shelf: top-right Files/Clipboard toggles must precede ToggleExpand fallback,
@@ -849,7 +933,7 @@ mod tests {
             time_label: "10:00".into(),
             is_pinned: true,
         }];
-        let shelf_hits = eval_page_hits(&st, &rt, "Shelf", 400.0, 180.0);
+        let shelf_hits = eval_page_hits(&st, &rt, "Shelf", 396.0, 172.0);
         let tab_pos = shelf_hits.iter().position(|h| matches!(h.action, NotchAction::ShelfTabFiles)).unwrap();
         let hdr_pos = shelf_hits.iter().position(|h| matches!(h.action, NotchAction::ToggleExpand)).unwrap();
         assert!(tab_pos < hdr_pos, "ShelfTabFiles must come before ToggleExpand fallback");
@@ -860,7 +944,7 @@ mod tests {
 
         // 4. Todo Calendar mode: < Tasks button must not overlap Sync .ics or + Event or left card
         rt.todo_show_calendar = true;
-        let cal_hits = eval_page_hits(&st, &rt, "Todo", 400.0, 180.0);
+        let cal_hits = eval_page_hits(&st, &rt, "Todo", 644.0, 216.0);
         let back = cal_hits.iter().find(|h| matches!(h.action, NotchAction::TodoToggleCalendar)).unwrap();
         for other in cal_hits.iter().filter(|h| matches!(h.action, NotchAction::CalendarSyncIcs | NotchAction::CalendarAddQuick)) {
             let ix = (back.x + back.w).min(other.x + other.w) - back.x.max(other.x);
@@ -872,8 +956,8 @@ mod tests {
         // 5. Todo add mode & pagination with 3+ todos
         rt.todo_show_calendar = false;
         rt.todo_adding = true;
-        let add_hits = eval_page_hits(&st, &rt, "Todo", 400.0, 180.0);
-        assert!(add_hits.iter().any(|h| matches!(h.action, NotchAction::TodoCycleTime)));
+        let add_hits = eval_page_hits(&st, &rt, "Todo", 396.0, 172.0);
+        assert!(add_hits.iter().any(|h| matches!(h.action, NotchAction::TodoFocusTime)));
 
         rt.todo_adding = false;
         st.todos = vec![
@@ -881,7 +965,60 @@ mod tests {
             TodoItem { title: "b".into(), is_done: false, time_label: "10:00".into(), is_daily: false },
             TodoItem { title: "c".into(), is_done: false, time_label: "11:00".into(), is_daily: false },
         ];
-        let pag_hits = eval_page_hits(&st, &rt, "Todo", 400.0, 180.0);
+        rt.todo_page_offset = 0;
+        let pag_hits = eval_page_hits(&st, &rt, "Todo", 396.0, 172.0);
         assert!(pag_hits.iter().any(|h| matches!(h.action, NotchAction::TodoPageNext)));
+        assert!(pag_hits.iter().any(|h| matches!(h.action, NotchAction::TodoToggleNotes)));
+
+        // 6. Todo Notes split view (644x252): < Tasks, Calendar, + New, MS App, Save, and NoteSelect hits non-overlapping
+        rt.todo_show_notes = true;
+        st.notes = vec![crate::model::NoteItem {
+            id: "n1".into(),
+            title: "Sprint Notes".into(),
+            body: "Test body".into(),
+            color: "Yellow".into(),
+            is_pinned: true,
+            source: "OneNote".into(),
+            external_id: "pg-1".into(),
+            updated_label: "17:20".into(),
+            updated_ts: 100,
+        }];
+        let notes_hits = eval_page_hits(&st, &rt, "Todo", 644.0, 252.0);
+        let back_notes = notes_hits.iter().find(|h| matches!(h.action, NotchAction::TodoToggleNotes)).unwrap();
+        assert!(back_notes.y < 32.0, "< Tasks pill must sit cleanly in top header");
+        assert!(notes_hits.iter().any(|h| matches!(h.action, NotchAction::TodoToggleCalendar)));
+        assert!(notes_hits.iter().any(|h| matches!(h.action, NotchAction::NoteNew)));
+        assert!(notes_hits.iter().any(|h| matches!(h.action, NotchAction::NoteOpenExternal)));
+        assert!(notes_hits.iter().any(|h| matches!(h.action, NotchAction::NoteSave)));
+        assert!(notes_hits.iter().any(|h| matches!(h.action, NotchAction::NoteSelect(0))));
+    }
+
+    #[test]
+    fn popup_card_310x60_has_clickable_action_hits() {
+        unsafe {
+            let _ = windows::Win32::System::WinRT::RoInitialize(
+                windows::Win32::System::WinRT::RO_INIT_SINGLETHREADED,
+            );
+        }
+        let st = AppState::default();
+        let gfx = GfxDevice::new().expect("GfxDevice");
+        let mut rt = NotchRuntime::new(&st, false);
+
+        rt.popup_card = Some(PopupCardState::WaterDrink { next_ml: 250 });
+        let water_hits = gfx
+            .eval_canvas(COMPACT_SURF_W, COMPACT_SURF_H, |c| {
+                draw_compact_surface(c, &st, &rt, CompactKind::PopupCard, 310.0, 60.0)
+            })
+            .expect("water popup hits");
+        assert!(water_hits.iter().any(|h| matches!(h.action, NotchAction::PopupWaterDrank)));
+        assert!(water_hits.iter().any(|h| matches!(h.action, NotchAction::PopupWaterSnooze)));
+
+        rt.popup_card = Some(PopupCardState::OcrResult { lines: 3, text: "Hello".into() });
+        let ocr_hits = gfx
+            .eval_canvas(COMPACT_SURF_W, COMPACT_SURF_H, |c| {
+                draw_compact_surface(c, &st, &rt, CompactKind::PopupCard, 310.0, 60.0)
+            })
+            .expect("ocr popup hits");
+        assert!(ocr_hits.iter().any(|h| matches!(h.action, NotchAction::PopupAskWithText(_))));
     }
 }

@@ -1,19 +1,21 @@
 use crate::json_mini::JsonValue;
 use crate::services::https_get;
 use crate::services::prayer::PRAYER_CITIES;
+use crate::time_util::LocalDateTime;
 use std::sync::{Mutex, OnceLock};
 use windows::Devices::Geolocation::Geolocator;
-use windows::Win32::Foundation::SYSTEMTIME;
-use windows::Win32::System::SystemInformation::GetSystemTime;
-use windows::Win32::System::Time::{
-    EnumDynamicTimeZoneInformation, SystemTimeToTzSpecificLocalTimeEx,
-    DYNAMIC_TIME_ZONE_INFORMATION,
-};
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 
 #[derive(Debug, Clone)]
 pub struct WeatherSnapshot {
     pub temp_c: i32,
+    pub temp_high: i32,
+    pub temp_low: i32,
+    pub sunrise_hhmm: String,
+    pub symbol_code: String,
+    pub next6_summary: String,
+    pub humidity_pct: u8,
+    pub is_night: bool,
     pub summary: String,
     pub glyph: String,
     pub loaded: bool,
@@ -26,6 +28,13 @@ pub fn cached_weather() -> WeatherSnapshot {
         .get_or_init(|| {
             Mutex::new(WeatherSnapshot {
                 temp_c: 0,
+                temp_high: 0,
+                temp_low: 0,
+                sunrise_hhmm: "05:45".into(),
+                symbol_code: "partlycloudy".into(),
+                next6_summary: String::new(),
+                humidity_pct: 0,
+                is_night: false,
                 summary: "Loading".into(),
                 glyph: "\u{E753}".into(),
                 loaded: false,
@@ -35,21 +44,48 @@ pub fn cached_weather() -> WeatherSnapshot {
         .map(|g| g.clone())
         .unwrap_or(WeatherSnapshot {
             temp_c: 0,
+            temp_high: 0,
+            temp_low: 0,
+            sunrise_hhmm: "05:45".into(),
+            symbol_code: "partlycloudy".into(),
+            next6_summary: String::new(),
+            humidity_pct: 0,
+            is_night: false,
             summary: "Offline".into(),
             glyph: "\u{E753}".into(),
             loaded: false,
         })
 }
 
+fn describe_met_symbol(code: &str) -> (&'static str, &'static str) {
+    let base = code.split('_').next().unwrap_or(code);
+    if base.contains("thunder") {
+        ("Thunderstorm", "\u{E945}")
+    } else if base.contains("heavyrain") {
+        ("Heavy rain", "\u{E9C4}")
+    } else if base.contains("rain") || base.contains("sleet") {
+        ("Rain", "\u{E9C4}")
+    } else if base.contains("snow") {
+        ("Snow", "\u{E9C8}")
+    } else if base.contains("fog") {
+        ("Fog", "\u{E753}")
+    } else if base == "cloudy" {
+        ("Cloudy", "\u{E753}")
+    } else if base == "fair" {
+        ("Mostly clear", "\u{E706}")
+    } else if base == "clearsky" {
+        if code.contains("_night") {
+            ("Clear night", "\u{E708}")
+        } else {
+            ("Clear sky", "\u{E706}")
+        }
+    } else {
+        ("Partly cloudy", "\u{E753}")
+    }
+}
+
 pub fn refresh_weather_bg(lat: f64, lon: f64) {
-    let _ = WEATHER_CACHE.get_or_init(|| {
-        Mutex::new(WeatherSnapshot {
-            temp_c: 0,
-            summary: "Loading".into(),
-            glyph: "\u{E753}".into(),
-            loaded: false,
-        })
-    });
+    let _ = cached_weather();
     std::thread::spawn(move || {
         let path = format!(
             "/weatherapi/locationforecast/2.0/compact?lat={:.4}&lon={:.4}",
@@ -57,46 +93,90 @@ pub fn refresh_weather_bg(lat: f64, lon: f64) {
         );
         if let Some(json) = https_get("api.met.no", &path) {
             if let Some(v) = JsonValue::parse(&json) {
-                if let Some(ts0) = v
+                if let Some(series) = v
                     .get("properties")
                     .and_then(|p| p.get("timeseries"))
                     .and_then(|a| a.as_array())
-                    .and_then(|a| a.first())
                 {
-                    if let Some(temp) = ts0
-                        .get("data")
-                        .and_then(|d| d.get("instant"))
-                        .and_then(|i| i.get("details"))
-                        .and_then(|dt| dt.get("air_temperature"))
-                        .and_then(|t| t.as_f64())
-                    {
-                        let code = ts0
+                    if let Some(ts0) = series.first() {
+                        if let Some(temp) = ts0
                             .get("data")
-                            .and_then(|d| d.get("next_1_hours"))
-                            .and_then(|n| n.get("summary"))
-                            .and_then(|s| s.get("symbol_code"))
-                            .and_then(|c| c.as_str())
-                            .unwrap_or("partlycloudy");
-                        let (summary, glyph) = if code.contains("rain") {
-                            ("Rain", "\u{E9C4}")
-                        } else if code.contains("thunder") {
-                            ("Storm", "\u{E945}")
-                        } else if code.contains("cloudy") && !code.contains("partly") {
-                            ("Cloudy", "\u{E753}")
-                        } else if code.contains("clear") {
-                            ("Clear sky", "\u{E706}")
-                        } else {
-                            ("Partly cloudy", "\u{E753}")
-                        };
-                        if let Some(lock) = WEATHER_CACHE.get() {
-                            if let Ok(mut w) = lock.lock() {
-                                w.temp_c = temp.round() as i32;
-                                w.summary = summary.into();
-                                w.glyph = glyph.into();
-                                w.loaded = true;
+                            .and_then(|d| d.get("instant"))
+                            .and_then(|i| i.get("details"))
+                            .and_then(|dt| dt.get("air_temperature"))
+                            .and_then(|t| t.as_f64())
+                        {
+                            let mut hi = temp;
+                            let mut lo = temp;
+                            for entry in series.iter().take(12) {
+                                if let Some(t) = entry
+                                    .get("data")
+                                    .and_then(|d| d.get("instant"))
+                                    .and_then(|i| i.get("details"))
+                                    .and_then(|dt| dt.get("air_temperature"))
+                                    .and_then(|x| x.as_f64())
+                                {
+                                    hi = hi.max(t);
+                                    lo = lo.min(t);
+                                }
                             }
+                            let code = ts0
+                                .get("data")
+                                .and_then(|d| d.get("next_1_hours"))
+                                .and_then(|n| n.get("summary"))
+                                .and_then(|s| s.get("symbol_code"))
+                                .and_then(|c| c.as_str())
+                                .unwrap_or("partlycloudy");
+                            let (summary, glyph) = describe_met_symbol(code);
+                            let next6_code = ts0
+                                .get("data")
+                                .and_then(|d| d.get("next_6_hours"))
+                                .and_then(|n| n.get("summary"))
+                                .and_then(|s| s.get("symbol_code"))
+                                .and_then(|c| c.as_str())
+                                .unwrap_or("");
+                            let next6_summary = if next6_code.is_empty() {
+                                String::new()
+                            } else {
+                                describe_met_symbol(next6_code).0.to_string()
+                            };
+                            let humidity_pct = ts0
+                                .get("data")
+                                .and_then(|d| d.get("instant"))
+                                .and_then(|i| i.get("details"))
+                                .and_then(|dt| dt.get("relative_humidity"))
+                                .and_then(|h| h.as_f64())
+                                .map(|h| h.clamp(0.0, 100.0).round() as u8)
+                                .unwrap_or(0);
+                            let now = LocalDateTime::now();
+                            let doy = now.day_of_year() as f64;
+                            let decl = -23.44_f64 * ((360.0 / 365.0) * (doy + 10.0)).to_radians().cos();
+                            let cos_h = (-0.833_f64.to_radians().sin()
+                                - lat.to_radians().sin() * decl.to_radians().sin())
+                                / (lat.to_radians().cos() * decl.to_radians().cos());
+                            let ha_h = cos_h.clamp(-1.0, 1.0).acos().to_degrees() / 15.0;
+                            let sunrise_h = (12.0 - ha_h).clamp(4.0, 9.0);
+                            let sr_m = (sunrise_h * 60.0).round() as i32;
+                            let sunrise_hhmm = format!("{:02}:{:02}", sr_m / 60, sr_m % 60);
+                            let is_night = code.contains("_night") || now.hour >= 19 || now.hour < 5;
+
+                            if let Some(lock) = WEATHER_CACHE.get() {
+                                if let Ok(mut w) = lock.lock() {
+                                    w.temp_c = temp.round() as i32;
+                                    w.temp_high = hi.round() as i32;
+                                    w.temp_low = lo.round() as i32;
+                                    w.sunrise_hhmm = sunrise_hhmm;
+                                    w.symbol_code = code.to_string();
+                                    w.next6_summary = next6_summary;
+                                    w.humidity_pct = humidity_pct;
+                                    w.is_night = is_night;
+                                    w.summary = summary.into();
+                                    w.glyph = glyph.into();
+                                    w.loaded = true;
+                                }
+                            }
+                            return;
                         }
-                        return;
                     }
                 }
             }
@@ -109,73 +189,6 @@ pub fn refresh_weather_bg(lat: f64, lon: f64) {
             }
         }
     });
-}
-
-/// World cities with fallback standard UTC offset and Windows Dynamic Time Zone key for DST accuracy.
-pub const WORLD_CITIES: &[(&str, i32)] = &[
-    ("Jakarta", 7),
-    ("Singapore", 8),
-    ("Tokyo", 9),
-    ("Riyadh", 3),
-    ("London", 0),
-    ("Paris", 1),
-    ("New York", -5),
-    ("Los Angeles", -8),
-];
-
-fn tz_key_for_city(city: &str) -> (&'static str, i32) {
-    for (name, off) in WORLD_CITIES {
-        if name.eq_ignore_ascii_case(city) {
-            let key = match *name {
-                "Jakarta" => "SE Asia Standard Time",
-                "Singapore" => "Singapore Standard Time",
-                "Tokyo" => "Tokyo Standard Time",
-                "Riyadh" => "Arab Standard Time",
-                "London" => "GMT Standard Time",
-                "Paris" => "Romance Standard Time",
-                "New York" => "Eastern Standard Time",
-                "Los Angeles" => "Pacific Standard Time",
-                _ => "UTC",
-            };
-            return (key, *off);
-        }
-    }
-    ("UTC", 0)
-}
-
-/// Computes DST-accurate local time for a supported world city via Win32 Dynamic Time Zone API.
-pub fn world_clock_time(city: &str) -> String {
-    let (tz_key, fallback_off) = tz_key_for_city(city);
-    unsafe {
-        let utc = GetSystemTime();
-
-        let mut idx = 0u32;
-        let mut dtzi = DYNAMIC_TIME_ZONE_INFORMATION::default();
-        while EnumDynamicTimeZoneInformation(idx, &mut dtzi) == 0 {
-            let len = dtzi
-                .TimeZoneKeyName
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(dtzi.TimeZoneKeyName.len());
-            let name = String::from_utf16_lossy(&dtzi.TimeZoneKeyName[..len]);
-            if name.eq_ignore_ascii_case(tz_key) {
-                let mut local = SYSTEMTIME::default();
-                if SystemTimeToTzSpecificLocalTimeEx(Some(&dtzi), &utc, &mut local).is_ok() {
-                    return format!("{:02}:{:02}", local.wHour, local.wMinute);
-                }
-                break;
-            }
-            idx += 1;
-            if idx > 256 {
-                break;
-            }
-        }
-
-        // Fixed offset fallback if timezone key wasn't found
-        let mut mins = (utc.wHour as i32) * 60 + (utc.wMinute as i32) + fallback_off * 60;
-        mins = ((mins % 1440) + 1440) % 1440;
-        format!("{:02}:{:02}", mins / 60, mins % 60)
-    }
 }
 
 /// Queries Windows Runtime `Geolocator` on a background thread and returns `(lat, lon, label)`.

@@ -1,6 +1,7 @@
 use crate::anim::spring::{Spring, CLOSE, OPEN, SNAP};
 use crate::notch::geometry::{compact_geom, expanded_geom, CompactKind, ExpandedKind, NotchGeom};
 
+pub const HOVER_OPEN_DELAY_MS: u32 = 90;
 pub const HOVER_CLOSE_DELAY_MS: u32 = 250;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +31,7 @@ pub struct NotchStateMachine {
     pub sliding_pages: bool,
     pub scrub_canceling: bool,
     pub dots_hover_spring: Spring,
+    pub lyric_scroll_spring: Spring,
     pub scrub_active: bool,
     pub scrub_offset: f32,
     pub scrub_from_geom: NotchGeom,
@@ -73,6 +75,7 @@ impl NotchStateMachine {
             sliding_pages: false,
             scrub_canceling: false,
             dots_hover_spring: Spring::new(0.0),
+            lyric_scroll_spring: Spring::new(0.0),
             scrub_active: false,
             scrub_offset: 0.0,
             scrub_from_geom: g,
@@ -181,6 +184,13 @@ impl NotchStateMachine {
         self.dots_hover_spring.set_target(if hovered { 1.0 } else { 0.0 });
     }
 
+    /// Triggers a critically damped vertical line transition for live lyrics (`+1.0` forward, `-1.0` back).
+    pub fn trigger_lyric_transition(&mut self, dir: f32) {
+        self.lyric_scroll_spring.pos = dir.clamp(-1.0, 1.0);
+        self.lyric_scroll_spring.target = 0.0;
+        self.lyric_scroll_spring.vel = 0.0;
+    }
+
     pub fn trigger_page_slide(&mut self, dir: f32) {
         self.morph_crossfading = false;
         self.scrub_active = false;
@@ -265,10 +275,10 @@ impl NotchStateMachine {
 
     pub fn current_geom_unscaled(&self) -> NotchGeom {
         NotchGeom {
-            w: self.w_spring.pos.max(60.0),
-            h: self.h_spring.pos.max(20.0),
+            w: self.w_spring.pos.max(1.0),
+            h: self.h_spring.pos.max(1.0) + super::geometry::NAV_EXTRA_H * self.dots_hover_spring.pos,
             radius: self.r_spring.pos.max(4.0),
-            ear: self.ear_spring.pos.max(2.0),
+            ear: self.ear_spring.pos.max(0.0),
         }
     }
 
@@ -278,7 +288,9 @@ impl NotchStateMachine {
 
     pub fn target_geom(&self, _fallback_scale: f32) -> NotchGeom {
         let g = if self.is_expanded() {
-            expanded_geom(self.expanded_kind)
+            let mut g = expanded_geom(self.expanded_kind);
+            g.h += super::geometry::NAV_EXTRA_H * self.dots_hover_spring.target;
+            g
         } else {
             self.current_compact_geom()
         };
@@ -306,6 +318,15 @@ impl NotchStateMachine {
         let e_done = self.ear_spring.step_scaled_tol(dt, geom_params, fast, 0.15, 1.0);
         let sc_done = self.scale_spring.step(dt, SNAP, fast);
         let dots_done = self.dots_hover_spring.step(dt, SNAP, fast);
+        let lyric_done = if (self.lyric_scroll_spring.pos - self.lyric_scroll_spring.target).abs() > 0.002
+            || self.lyric_scroll_spring.vel.abs() > 0.05
+        {
+            self.lyric_scroll_spring.step(dt, SNAP, fast)
+        } else {
+            self.lyric_scroll_spring.pos = self.lyric_scroll_spring.target;
+            self.lyric_scroll_spring.vel = 0.0;
+            true
+        };
 
         let mut morph_fade_finished = false;
         let morph_done = if self.morph_crossfading {
@@ -346,12 +367,60 @@ impl NotchStateMachine {
             && e_done
             && sc_done
             && dots_done
+            && lyric_done
             && morph_done
             && slide_done
             && !self.scrub_canceling
             && !self.scrub_active;
 
         (settled, slide_finished, morph_fade_finished)
+    }
+
+    /// Resolves all automatic spring transitions immediately to their terminal state (used for reduced motion).
+    /// Preserves slide/morph handover flags and active trackpad scrub preview without animated tail.
+    pub fn snap_to_targets(&mut self) -> (bool, bool, bool) {
+        self.open_spring.pos = self.open_spring.target;
+        self.open_spring.vel = 0.0;
+        self.w_spring.pos = self.w_spring.target;
+        self.w_spring.vel = 0.0;
+        self.h_spring.pos = self.h_spring.target;
+        self.h_spring.vel = 0.0;
+        self.r_spring.pos = self.r_spring.target;
+        self.r_spring.vel = 0.0;
+        self.ear_spring.pos = self.ear_spring.target;
+        self.ear_spring.vel = 0.0;
+        self.scale_spring.pos = self.scale_spring.target;
+        self.scale_spring.vel = 0.0;
+        self.dots_hover_spring.pos = self.dots_hover_spring.target;
+        self.dots_hover_spring.vel = 0.0;
+        self.lyric_scroll_spring.pos = 0.0;
+        self.lyric_scroll_spring.target = 0.0;
+        self.lyric_scroll_spring.vel = 0.0;
+
+        let mut morph_fade_finished = false;
+        if self.morph_crossfading {
+            self.morph_fade_spring.pos = self.morph_fade_spring.target;
+            self.morph_fade_spring.vel = 0.0;
+            self.morph_crossfading = false;
+            morph_fade_finished = true;
+        }
+
+        let mut slide_finished = false;
+        if self.sliding_pages {
+            self.slide_spring.pos = self.slide_spring.target;
+            self.slide_spring.vel = 0.0;
+            self.sliding_pages = false;
+            slide_finished = true;
+        } else if self.scrub_canceling {
+            self.slide_spring.pos = self.slide_spring.target;
+            self.slide_spring.vel = 0.0;
+            self.scrub_canceling = false;
+        } else {
+            self.slide_spring.pos = self.slide_spring.target;
+            self.slide_spring.vel = 0.0;
+        }
+
+        (!self.scrub_active, slide_finished, morph_fade_finished)
     }
 
     #[allow(dead_code)]
@@ -361,6 +430,7 @@ impl NotchStateMachine {
             && (self.h_spring.pos - self.h_spring.target).abs() < 0.35
             && self.scale_spring.is_settled()
             && self.dots_hover_spring.is_settled()
+            && self.lyric_scroll_spring.is_settled()
             && (!self.morph_crossfading || self.morph_fade_spring.is_settled())
             && (!self.sliding_pages || self.slide_spring.is_settled())
             && (!self.scrub_canceling || self.slide_spring.is_settled())
@@ -456,12 +526,12 @@ mod tests {
             let (settled, _, _) = sm.step(1.0 / 120.0, false);
             if settled { break; }
         }
-        assert!((sm.current_geom_unscaled().w - 400.0).abs() < 0.5);
+        assert!((sm.current_geom_unscaled().w - g_std.w).abs() < 0.5);
 
         // Scrub left back to Music+Lyrics
         sm.apply_trackpad_delta(-140.0, false, false, g_std, g_lyr);
         let w_mid = sm.current_geom_unscaled().w;
-        assert!(w_mid > 400.0 && w_mid < 520.0);
+        assert!(w_mid > g_std.w && w_mid < 520.0);
         assert_eq!(sm.finish_trackpad_scrub(false, false), Some(-1));
         sm.morph_expanded(ExpandedKind::Lyrics, false);
         for _ in 0..180 {
@@ -481,6 +551,54 @@ mod tests {
         assert!(sm.scrub_offset > 0.0);
         sm.apply_trackpad_delta(-180.0, false, false, g_std, g_lyr);
         assert!(sm.scrub_offset < 0.0);
-        assert!(sm.current_geom_unscaled().w > 400.0);
+        assert!(sm.current_geom_unscaled().w > g_std.w);
+    }
+
+    #[test]
+    fn reduced_motion_snap_to_targets_resolves_transitions_in_one_update() {
+        let mut sm = NotchStateMachine::new(false, CompactKind::Idle, ExpandedKind::Standard, 1.0);
+        sm.expand(ExpandedKind::Lyrics);
+        let (settled, slide_fin, morph_fin) = sm.snap_to_targets();
+        assert!(settled && !slide_fin && !morph_fin);
+        assert_eq!(sm.open_spring.pos, 1.0);
+        assert_eq!(sm.w_spring.pos, expanded_geom(ExpandedKind::Lyrics).w);
+        assert!(sm.is_settled());
+
+        sm.trigger_page_slide(1.0);
+        let (settled, slide_fin, morph_fin) = sm.snap_to_targets();
+        assert!(settled && slide_fin && !morph_fin);
+        assert!(!sm.sliding_pages);
+
+        sm.morph_expanded(ExpandedKind::Standard, true);
+        let (settled, slide_fin, morph_fin) = sm.snap_to_targets();
+        assert!(settled && !slide_fin && morph_fin);
+        assert!(!sm.morph_crossfading);
+        assert_eq!(sm.w_spring.pos, expanded_geom(ExpandedKind::Standard).w);
+    }
+
+    #[test]
+    fn lyric_scroll_spring_slides_and_snaps_under_reduced_motion() {
+        let mut sm = NotchStateMachine::new(true, CompactKind::Lyrics, ExpandedKind::Lyrics, 1.0);
+        sm.trigger_lyric_transition(1.0);
+        assert!(!sm.is_settled());
+        assert!((sm.lyric_scroll_spring.pos - 1.0).abs() < 0.001);
+
+        sm.step(1.0 / 120.0, false);
+        assert!(sm.lyric_scroll_spring.pos < 1.0 && sm.lyric_scroll_spring.pos >= 0.0);
+
+        for _ in 0..180 {
+            let (settled, _, _) = sm.step(1.0 / 120.0, false);
+            if settled {
+                break;
+            }
+        }
+        assert!(sm.is_settled());
+        assert!(sm.lyric_scroll_spring.pos.abs() < 0.01);
+
+        sm.trigger_lyric_transition(-1.0);
+        let (settled, _, _) = sm.snap_to_targets();
+        assert!(settled);
+        assert_eq!(sm.lyric_scroll_spring.pos, 0.0);
+        assert_eq!(sm.lyric_scroll_spring.vel, 0.0);
     }
 }

@@ -9,27 +9,30 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::{
-    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetDpiForMonitor, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, EVENT_SYSTEM_FOREGROUND,
-    GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WS_EX_NOACTIVATE,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, SPI_GETCLIENTAREAANIMATION,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINEVENT_OUTOFCONTEXT, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_POPUP,
 };
 
 pub const SHADOW_PAD_DIP: f32 = 24.0;
 
-/// Fixed window outer dimensions (DIP) for the selected `size_scale` (1.0 .. 1.5).
+/// Fixed window outer dimensions (DIP) for the selected `size_scale` (1.0 .. 1.6).
 /// Window is NEVER resized during open/close animations, only when `size_scale` or DPI changes.
+/// Must hold the widest mode (`644` DIP Todo+Calendar) and tallest mode (`276` DIP AskOverlay) plus ears/shadow/dots.
 pub fn fixed_window_dip(scale: f32) -> (f32, f32) {
     let s = scale.clamp(1.0, 1.6);
-    let w = (560.0 * s + 2.0 * (20.0 * s + SHADOW_PAD_DIP)).round().max(692.0);
-    let h = (202.0 * s + SHADOW_PAD_DIP + 20.0).round().max(242.0);
+    let w = (644.0 * s + 2.0 * (20.0 * s + SHADOW_PAD_DIP)).round().max(740.0);
+    let h = (276.0 * s + SHADOW_PAD_DIP + 28.0).round().max(328.0);
     (w, h)
 }
 
@@ -60,6 +63,24 @@ pub struct MonitorRect {
     pub bottom: i32,
     pub is_primary: bool,
     pub refresh_hz: u32,
+    pub dpi_scale: f32,
+}
+
+pub fn system_animations_enabled() -> bool {
+    let mut enabled = BOOL(1);
+    unsafe {
+        if SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut enabled as *mut BOOL as *mut core::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+        {
+            return enabled.as_bool();
+        }
+    }
+    true
 }
 
 impl MonitorRect {
@@ -119,6 +140,13 @@ pub fn enumerate_monitors() -> Vec<MonitorRect> {
         if GetMonitorInfoW(hmon, &mut mi as *mut MONITORINFOEXW as *mut _).as_bool() {
             let vec = &mut *(lparam.0 as *mut Vec<MonitorRect>);
             let refresh_hz = query_monitor_refresh_hz(&mi.szDevice);
+            let mut dpi_x = 96u32;
+            let mut dpi_y = 96u32;
+            let dpi_scale = if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok() && dpi_x >= 96 {
+                (dpi_x as f32) / 96.0
+            } else {
+                1.0
+            };
             vec.push(MonitorRect {
                 left: mi.monitorInfo.rcMonitor.left,
                 top: mi.monitorInfo.rcMonitor.top,
@@ -126,6 +154,7 @@ pub fn enumerate_monitors() -> Vec<MonitorRect> {
                 bottom: mi.monitorInfo.rcMonitor.bottom,
                 is_primary: (mi.monitorInfo.dwFlags & 1) != 0,
                 refresh_hz,
+                dpi_scale,
             });
         }
         BOOL(1)
@@ -142,17 +171,22 @@ pub fn enumerate_monitors() -> Vec<MonitorRect> {
             bottom: 1080,
             is_primary: true,
             refresh_hz: query_monitor_refresh_hz(&dev),
+            dpi_scale: 1.0,
         });
     }
     list
 }
 
-pub fn selected_monitor(index: usize) -> MonitorRect {
-    let mons = enumerate_monitors();
+pub fn select_monitor_from_list(mons: &[MonitorRect], index: usize) -> Option<MonitorRect> {
     mons.get(index)
         .copied()
         .or_else(|| mons.iter().copied().find(|m| m.is_primary))
-        .unwrap_or(mons[0])
+        .or_else(|| mons.first().copied())
+}
+
+pub fn selected_monitor(index: usize) -> MonitorRect {
+    let mons = enumerate_monitors();
+    select_monitor_from_list(&mons, index).unwrap_or(mons[0])
 }
 
 pub fn create_fixed_notch_window(
@@ -314,8 +348,8 @@ pub fn create_borderless_settings_window(
             WS_POPUP | WS_MINIMIZEBOX,
             monitor.left + 120,
             monitor.top + 80,
-            720,
-            620,
+            654,
+            556,
             None,
             None,
             hinstance,
@@ -323,8 +357,8 @@ pub fn create_borderless_settings_window(
         )?
     };
     let dpi = unsafe { (GetDpiForWindow(hwnd).max(96) as f32) / 96.0 };
-    let px_w = (720.0 * dpi).round() as i32;
-    let px_h = (620.0 * dpi).round() as i32;
+    let px_w = (654.0 * dpi).round() as i32;
+    let px_h = (556.0 * dpi).round() as i32;
     let x = monitor.left + (monitor.width() - px_w) / 2;
     let y = monitor.top + (monitor.height() - px_h) / 2;
     unsafe {
@@ -386,5 +420,26 @@ pub fn is_fullscreen_active(self_hwnd: HWND, monitor: MonitorRect) -> bool {
             && (wr.bottom - wr.top) >= monitor.height()
             && wr.left <= monitor.left + 2
             && wr.top <= monitor.top + 2
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monitor_selection_falls_back_to_primary_when_unplugged_and_preserves_dpi() {
+        let mons = [
+            MonitorRect { left: -1920, top: 0, right: 0, bottom: 1080, is_primary: false, refresh_hz: 60, dpi_scale: 1.0 },
+            MonitorRect { left: 0, top: 0, right: 2560, bottom: 1440, is_primary: true, refresh_hz: 144, dpi_scale: 1.5 },
+        ];
+        let left_mon = select_monitor_from_list(&mons, 0).unwrap();
+        assert_eq!(left_mon.left, -1920);
+        assert_eq!(left_mon.dpi_scale, 1.0);
+
+        let fallback = select_monitor_from_list(&mons, 5).unwrap();
+        assert!(fallback.is_primary);
+        assert_eq!(fallback.dpi_scale, 1.5);
+        assert_eq!(fallback.refresh_hz, 144);
     }
 }

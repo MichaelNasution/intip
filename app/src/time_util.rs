@@ -46,7 +46,7 @@ impl LocalDateTime {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
 
-    /// Formats date like Nusa header: "Tue 1 Dec 2026"
+    /// Formats header date as "Tue 1 Dec 2026".
     pub fn format_notch_date(&self) -> String {
         let wd = short_weekday(self.weekday);
         let mon = month_short(self.month);

@@ -24,23 +24,24 @@ pub fn draw(canvas: &D2dCanvas<'_>, state: &AppState, rt: &NotchRuntime, x: f32,
             let is_today = delta == 0;
             let cx = x + 9.0 + (i as f32) * cell_w;
             if is_today {
-                canvas.fill_rounded_rect(cx + 4.0, y + 4.0, cell_w - 8.0, strip_h - 4.0, 7.0, ThemeTokens::accent_blue());
+                canvas.fill_rounded_rect(cx + 4.0, y + 4.0, cell_w - 8.0, strip_h - 4.0, 7.0, ThemeTokens::accent_blue_fill());
+                canvas.draw_rounded_rect(cx + 4.0, y + 4.0, cell_w - 8.0, strip_h - 4.0, 7.0, 1.0, ThemeTokens::accent_blue_border());
             }
-            canvas.draw_text(labels_sun[wd], cx, y + 4.0, cell_w, 12.0, 8.5, FontWeight::Bold, TextAlign::Center, false, if is_today { rgba(255, 255, 255, 1.0) } else { ThemeTokens::text_muted() });
-            canvas.draw_text(&day_num.to_string(), cx, y + 16.0, cell_w, 16.0, ThemeTokens::FONT_SM, FontWeight::Bold, TextAlign::Center, false, if is_today { rgba(255, 255, 255, 1.0) } else { ThemeTokens::text_primary() });
+            canvas.draw_text(labels_sun[wd], cx, y + 3.0, cell_w, 13.0, ThemeTokens::FONT_XS, FontWeight::Bold, TextAlign::Center, false, if is_today { ThemeTokens::text_primary() } else { ThemeTokens::text_muted() });
+            canvas.draw_text(&day_num.to_string(), cx, y + 16.0, cell_w, 16.0, ThemeTokens::FONT_SM, FontWeight::Bold, TextAlign::Center, false, ThemeTokens::text_primary());
         }
 
         let ey = y + strip_h + 8.0;
-        canvas.draw_text("UPCOMING", x, ey, (w - 126.0).max(40.0), 20.0, 9.5, FontWeight::Bold, TextAlign::Left, false, ThemeTokens::text_muted());
+        canvas.draw_text("UPCOMING", x, ey, (w - 130.0).max(40.0), 20.0, ThemeTokens::FONT_XS, FontWeight::Bold, TextAlign::Left, false, ThemeTokens::text_muted());
 
-        let sync_hov = hit_hover(rt, x + w - 120.0, ey, 56.0, 20.0);
-        canvas.fill_rounded_rect(x + w - 120.0, ey, 56.0, 20.0, 7.0, rgba(255, 255, 255, if sync_hov { 0.14 } else { 0.06 }));
-        canvas.draw_text("Sync .ics", x + w - 120.0, ey, 56.0, 20.0, 9.5, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_secondary());
-        hits.push(HitRegion { x: x + w - 120.0, y: ey, w: 56.0, h: 20.0, action: NotchAction::CalendarSyncIcs });
+        let sync_hov = hit_hover(rt, x + w - 126.0, ey, 62.0, 20.0);
+        canvas.fill_rounded_rect(x + w - 126.0, ey, 62.0, 20.0, ThemeTokens::RADIUS_SM, if sync_hov { ThemeTokens::pill_bg_active() } else { ThemeTokens::pill_bg() });
+        canvas.draw_text("Sync .ics", x + w - 126.0, ey, 62.0, 20.0, ThemeTokens::FONT_XS, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_secondary());
+        hits.push(HitRegion { x: x + w - 126.0, y: ey, w: 62.0, h: 20.0, action: NotchAction::CalendarSyncIcs });
 
         let add_hov = hit_hover(rt, x + w - 58.0, ey, 58.0, 20.0);
-        canvas.fill_rounded_rect(x + w - 58.0, ey, 58.0, 20.0, 7.0, if add_hov { ThemeTokens::pill_bg_active() } else { ThemeTokens::pill_bg() });
-        canvas.draw_text("+ Event", x + w - 58.0, ey, 58.0, 20.0, 9.5, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_primary());
+        canvas.fill_rounded_rect(x + w - 58.0, ey, 58.0, 20.0, ThemeTokens::RADIUS_SM, if add_hov { ThemeTokens::pill_bg_active() } else { ThemeTokens::pill_bg() });
+        canvas.draw_text("+ Event", x + w - 58.0, ey, 58.0, 20.0, ThemeTokens::FONT_XS, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_primary());
         hits.push(HitRegion { x: x + w - 58.0, y: ey, w: 58.0, h: 20.0, action: NotchAction::CalendarAddQuick });
 
         let ry = ey + 24.0;
@@ -57,7 +58,7 @@ pub fn draw(canvas: &D2dCanvas<'_>, state: &AppState, rt: &NotchRuntime, x: f32,
     let card_h = (h - 10.0).max(82.0);
     canvas.fill_rounded_rect(x, y + 4.0, lw, card_h, ThemeTokens::RADIUS_MD, ThemeTokens::card_bg());
     canvas.draw_rounded_rect(x, y + 4.0, lw, card_h, ThemeTokens::RADIUS_MD, 1.0, ThemeTokens::card_border());
-    canvas.draw_text(&month_full(now.month).to_uppercase(), x, y + 10.0, lw, 14.0, 9.5, FontWeight::Bold, TextAlign::Center, false, ThemeTokens::accent_blue());
+    canvas.draw_text(&month_full(now.month).to_uppercase(), x, y + 10.0, lw, 14.0, ThemeTokens::FONT_XS, FontWeight::Bold, TextAlign::Center, false, ThemeTokens::accent_blue());
     canvas.draw_text(&now.day.to_string(), x, y + 24.0, lw, 36.0, ThemeTokens::FONT_XL + 3.0, FontWeight::Bold, TextAlign::Center, false, ThemeTokens::text_primary());
     canvas.draw_text(weekday_full(now.weekday), x, y + 60.0, lw, 14.0, ThemeTokens::FONT_XS, FontWeight::Normal, TextAlign::Center, false, ThemeTokens::text_secondary());
 
@@ -71,10 +72,10 @@ pub fn draw(canvas: &D2dCanvas<'_>, state: &AppState, rt: &NotchRuntime, x: f32,
         canvas.draw_text(
             labels_sun[wd as usize],
             x + 6.0 + (i as f32) * mw,
-            y + 76.0,
+            y + 75.0,
             mw,
-            12.0,
-            8.0,
+            13.0,
+            ThemeTokens::FONT_XS,
             FontWeight::Bold,
             TextAlign::Center,
             false,
@@ -84,16 +85,16 @@ pub fn draw(canvas: &D2dCanvas<'_>, state: &AppState, rt: &NotchRuntime, x: f32,
 
     let rx = x + lw + 12.0;
     let rw = w - lw - 12.0;
-    canvas.draw_text("UPCOMING", rx, y + 4.0, (rw - 124.0).max(40.0), 20.0, 9.5, FontWeight::Bold, TextAlign::Left, false, ThemeTokens::text_muted());
+    canvas.draw_text("UPCOMING", rx, y + 4.0, (rw - 130.0).max(40.0), 20.0, ThemeTokens::FONT_XS, FontWeight::Bold, TextAlign::Left, false, ThemeTokens::text_muted());
 
-    let sync_hov = hit_hover(rt, rx + rw - 120.0, y + 2.0, 56.0, 20.0);
-    canvas.fill_rounded_rect(rx + rw - 120.0, y + 2.0, 56.0, 20.0, 7.0, rgba(255, 255, 255, if sync_hov { 0.14 } else { 0.06 }));
-    canvas.draw_text("Sync .ics", rx + rw - 120.0, y + 2.0, 56.0, 20.0, 9.5, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_secondary());
-    hits.push(HitRegion { x: rx + rw - 120.0, y: y + 2.0, w: 56.0, h: 20.0, action: NotchAction::CalendarSyncIcs });
+    let sync_hov = hit_hover(rt, rx + rw - 126.0, y + 2.0, 62.0, 20.0);
+    canvas.fill_rounded_rect(rx + rw - 126.0, y + 2.0, 62.0, 20.0, ThemeTokens::RADIUS_SM, if sync_hov { ThemeTokens::pill_bg_active() } else { ThemeTokens::pill_bg() });
+    canvas.draw_text("Sync .ics", rx + rw - 126.0, y + 2.0, 62.0, 20.0, ThemeTokens::FONT_XS, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_secondary());
+    hits.push(HitRegion { x: rx + rw - 126.0, y: y + 2.0, w: 62.0, h: 20.0, action: NotchAction::CalendarSyncIcs });
 
     let add_hov = hit_hover(rt, rx + rw - 58.0, y + 2.0, 58.0, 20.0);
-    canvas.fill_rounded_rect(rx + rw - 58.0, y + 2.0, 58.0, 20.0, 7.0, if add_hov { ThemeTokens::pill_bg_active() } else { ThemeTokens::pill_bg() });
-    canvas.draw_text("+ Event", rx + rw - 58.0, y + 2.0, 58.0, 20.0, 9.5, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_primary());
+    canvas.fill_rounded_rect(rx + rw - 58.0, y + 2.0, 58.0, 20.0, ThemeTokens::RADIUS_SM, if add_hov { ThemeTokens::pill_bg_active() } else { ThemeTokens::pill_bg() });
+    canvas.draw_text("+ Event", rx + rw - 58.0, y + 2.0, 58.0, 20.0, ThemeTokens::FONT_XS, FontWeight::SemiBold, TextAlign::Center, false, ThemeTokens::text_primary());
     hits.push(HitRegion { x: rx + rw - 58.0, y: y + 2.0, w: 58.0, h: 20.0, action: NotchAction::CalendarAddQuick });
 
     let mut ry = y + 28.0;
@@ -105,9 +106,9 @@ pub fn draw(canvas: &D2dCanvas<'_>, state: &AppState, rt: &NotchRuntime, x: f32,
     }
 
     for ev in state.events.iter().take(2) {
-        canvas.fill_rounded_rect(rx, ry, rw, 28.0, 8.0, rgba(255, 255, 255, 0.05));
+        canvas.fill_rounded_rect(rx, ry, rw, 28.0, 8.0, ThemeTokens::card_bg());
         canvas.draw_text(&ev.title, rx + 9.0, ry + 2.0, rw - 18.0, 14.0, ThemeTokens::FONT_XS + 1.0, FontWeight::SemiBold, TextAlign::Left, false, ThemeTokens::text_primary());
-        canvas.draw_text(&format!("{} - {}", ev.time_label, ev.source), rx + 9.0, ry + 15.0, rw - 18.0, 12.0, 9.5, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_secondary());
+        canvas.draw_text(&format!("{} - {}", ev.time_label, ev.source), rx + 9.0, ry + 14.0, rw - 18.0, 13.0, ThemeTokens::FONT_XS, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_secondary());
         ry += 32.0;
     }
 }

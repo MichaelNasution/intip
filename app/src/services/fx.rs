@@ -1,12 +1,20 @@
 use crate::json_mini::JsonValue;
 use crate::services::{https_get, url_encode};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 static FX_RATES: OnceLock<Mutex<HashMap<String, f64>>> = OnceLock::new();
 
+fn fx_cache_path() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."));
+    base.join("Intip").join("fx_cache.json")
+}
+
 fn default_fx_rates() -> HashMap<String, f64> {
-    HashMap::from([
+    let mut map = HashMap::from([
         ("USD".into(), 1.0),
         ("IDR".into(), 16205.0),
         ("EUR".into(), 0.92),
@@ -22,42 +30,66 @@ fn default_fx_rates() -> HashMap<String, f64> {
         ("THB".into(), 34.5),
         ("SAR".into(), 3.75),
         ("AED".into(), 3.67),
-    ])
-}
-
-/// Fetches live USD-based exchange rates (api.frankfurter.app primary, open.er-api.com fallback).
-pub fn refresh_currency_rates_bg() {
-    let _ = FX_RATES.get_or_init(|| Mutex::new(default_fx_rates()));
-    std::thread::spawn(|| {
-        let mut updated = false;
-        if let Some(json) = https_get("api.frankfurter.app", "/latest?from=USD") {
-            if let Some(v) = JsonValue::parse(&json) {
-                if let Some(obj) = v.get("rates").and_then(|r| r.as_object()) {
-                    if let Ok(mut guard) = FX_RATES.get_or_init(|| Mutex::new(default_fx_rates())).lock() {
-                        for (code, rate_val) in obj {
-                            if let Some(r) = rate_val.as_f64() {
-                                if r.is_finite() && r > 0.0 {
-                                    guard.insert(code.to_uppercase(), r);
-                                    updated = true;
-                                }
-                            }
+    ]);
+    if let Ok(txt) = std::fs::read_to_string(fx_cache_path()) {
+        if let Some(j) = JsonValue::parse(&txt) {
+            if let Some(obj) = j.as_object() {
+                for (code, rate_val) in obj {
+                    if let Some(r) = rate_val.as_f64() {
+                        if r.is_finite() && r > 0.0 {
+                            map.insert(code.to_uppercase(), r);
                         }
                     }
                 }
             }
         }
-        if !updated {
-            if let Some(json) = https_get("open.er-api.com", "/v6/latest/USD") {
+    }
+    map
+}
+
+fn save_fx_cache(map: &HashMap<String, f64>) {
+    let p = fx_cache_path();
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let pairs: Vec<(String, JsonValue)> = map
+        .iter()
+        .map(|(k, v)| (k.clone(), JsonValue::Number(*v)))
+        .collect();
+    let _ = std::fs::write(p, JsonValue::Object(pairs).to_pretty_string());
+}
+
+/// Fetches live USD-based exchange rates (`open.er-api.com` for 150+ currencies, `api.frankfurter.app` fallback).
+pub fn refresh_currency_rates_bg() {
+    let _ = FX_RATES.get_or_init(|| Mutex::new(default_fx_rates()));
+    std::thread::spawn(|| {
+        let mut updated = false;
+        for (host, path) in [
+            ("open.er-api.com", "/v6/latest/USD"),
+            ("api.frankfurter.app", "/latest?from=USD"),
+        ] {
+            if let Some(json) = https_get(host, path) {
                 if let Some(v) = JsonValue::parse(&json) {
                     if let Some(obj) = v.get("rates").and_then(|r| r.as_object()) {
+                        let mut snapshot = None;
                         if let Ok(mut guard) = FX_RATES.get_or_init(|| Mutex::new(default_fx_rates())).lock() {
                             for (code, rate_val) in obj {
                                 if let Some(r) = rate_val.as_f64() {
                                     if r.is_finite() && r > 0.0 {
                                         guard.insert(code.to_uppercase(), r);
+                                        updated = true;
                                     }
                                 }
                             }
+                            if updated {
+                                snapshot = Some(guard.clone());
+                            }
+                        }
+                        if let Some(snap) = snapshot {
+                            save_fx_cache(&snap);
+                        }
+                        if updated {
+                            break;
                         }
                     }
                 }
@@ -102,24 +134,64 @@ pub fn translate_online(text: &str, from: &str, to: &str) -> String {
     "Offline: connect to internet to translate.".into()
 }
 
+fn format_num(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 {
+        format!("{:.0}", v.round())
+    } else {
+        format!("{:.6}", v)
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    }
+}
+
+fn parse_amount_and_currency(lhs: &str) -> (String, String) {
+    let trimmed = lhs.trim();
+    let lower = trimmed.to_lowercase();
+    for (prefix, code) in [
+        ("$", "usd"),
+        ("€", "eur"),
+        ("£", "gbp"),
+        ("¥", "jpy"),
+        ("rp", "idr"),
+        ("rm", "myr"),
+    ] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            return (rest.trim().to_string(), code.to_string());
+        }
+    }
+    let mut parts = trimmed.split_whitespace();
+    let a = parts.next().unwrap_or("").to_string();
+    let f = parts.next().unwrap_or("").to_string();
+    (a, f)
+}
+
 pub fn evaluate_smart_input(input: &str) -> Option<String> {
-    let expr = input.trim().trim_start_matches('=').trim();
+    let expr = input
+        .trim()
+        .trim_start_matches('=')
+        .trim_end_matches('=')
+        .trim();
     if expr.is_empty() {
         return None;
     }
 
     let lower = expr.to_lowercase();
-    if let Some((lhs, rhs)) = lower.split_once(" to ").or_else(|| lower.split_once(" in ")) {
-        let lhs = lhs.trim();
+    if let Some((pct_raw, base_raw)) = lower.split_once("% of ") {
+        if let (Some(p), Some(b)) = (eval_math(pct_raw.trim()), eval_math(base_raw.trim())) {
+            return Some(format_num((p / 100.0) * b));
+        }
+    }
+
+    let split_conv = lower
+        .split_once(" into ")
+        .or_else(|| lower.split_once(" to "))
+        .or_else(|| lower.split_once(" in "))
+        .or_else(|| lower.split_once(" ke "))
+        .or_else(|| lower.split_once("->"));
+    if let Some((lhs, rhs)) = split_conv {
         let to = rhs.trim();
-        let (amt_str, from) = if let Some(rest) = lhs.strip_prefix('$') {
-            (rest.trim(), "usd")
-        } else {
-            let mut parts = lhs.split_whitespace();
-            let a = parts.next().unwrap_or("");
-            let f = parts.next().unwrap_or("");
-            (a, f)
-        };
+        let (amt_str, from) = parse_amount_and_currency(lhs);
         if let Ok(val) = amt_str.replace(',', "").parse::<f64>() {
             let rates = rates_per_usd();
             let fu = from.to_uppercase();
@@ -132,22 +204,13 @@ pub fn evaluate_smart_input(input: &str) -> Option<String> {
                     format!("{:.2} {} = {:.4} {}", val, fu, res, tu)
                 });
             }
-            if let Some(conv) = convert_unit(val, from, to) {
+            if let Some(conv) = convert_unit(val, &from, to) {
                 return Some(format!("{} {} = {:.4} {}", val, fu, conv, tu));
             }
         }
     }
 
-    eval_math(expr).map(|v| {
-        if (v - v.round()).abs() < 1e-9 {
-            format!("{:.0}", v.round())
-        } else {
-            format!("{:.6}", v)
-                .trim_end_matches('0')
-                .trim_end_matches('.')
-                .to_string()
-        }
-    })
+    eval_math(expr).map(format_num)
 }
 
 fn convert_unit(v: f64, f: &str, t: &str) -> Option<f64> {
@@ -345,9 +408,15 @@ mod tests {
     #[test]
     fn evaluates_math_and_units() {
         assert_eq!(evaluate_smart_input("(1250*0.15)+48").as_deref(), Some("235.5"));
+        assert_eq!(evaluate_smart_input("2^8").as_deref(), Some("256"));
+        assert_eq!(evaluate_smart_input("sqrt(144)").as_deref(), Some("12"));
+        assert_eq!(evaluate_smart_input("15% of 240").as_deref(), Some("36"));
+        assert_eq!(evaluate_smart_input("50*3=").as_deref(), Some("150"));
         let km = evaluate_smart_input("10 km to mi").unwrap();
         assert!(km.starts_with("10 KM = 6.213"));
-        let fx = evaluate_smart_input("$100 to IDR").unwrap();
+        let fx = evaluate_smart_input("$100 ke idr").unwrap();
         assert!(fx.contains("USD") && fx.contains("IDR"));
+        let idr = evaluate_smart_input("Rp 162050 to usd").unwrap();
+        assert!(idr.contains("IDR") && idr.contains("USD"));
     }
 }

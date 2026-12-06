@@ -1,12 +1,15 @@
 #![allow(dead_code)]
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
 use windows::core::{Interface, Result, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Foundation::Size;
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
 use windows::UI::Composition::{CompositionDrawingSurface, CompositionGraphicsDevice};
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{BOOL, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
     D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW,
@@ -14,12 +17,13 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    CLSID_D2D1GaussianBlur, D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext,
-    ID2D1Factory1, ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RadialGradientBrush,
-    ID2D1SolidColorBrush, ID2D1StrokeStyle1, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
-    D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_OPTIONS,
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_BITMAP_OPTIONS_TARGET,
-    D2D1_BITMAP_PROPERTIES1, D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_CAP_STYLE_ROUND,
+    CLSID_D2D1GaussianBlur, D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1BitmapBrush1,
+    ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1LinearGradientBrush, ID2D1PathGeometry,
+    ID2D1RadialGradientBrush, ID2D1SolidColorBrush, ID2D1StrokeStyle1,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
+    D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_BITMAP_OPTIONS, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_CAP_STYLE_ROUND,
     D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, D2D1_COLOR_SPACE_SRGB, D2D1_DASH_STYLE_DASH,
     D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
     D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
@@ -40,26 +44,28 @@ use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, DXGI_PRESENT, DXGI_SCALING_STRETCH,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    IDXGIDevice, IDXGIDevice3, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, DXGI_PRESENT,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::System::WinRT::Composition::ICompositionDrawingSurfaceInterop;
 
 pub fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
@@ -88,7 +94,61 @@ pub enum FontWeight {
     Bold,
 }
 
-/// Shared D3D11 + Direct2D 1.1 + DirectWrite + WIC GPU device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct TextFormatKey {
+    family_hash: u64,
+    size_tenths: u16,
+    weight_u8: u8,
+    align_u8: u8,
+    wrap: bool,
+}
+
+struct AlbumArtGpuCache {
+    hash: u64,
+    w: u32,
+    h: u32,
+    bitmap: ID2D1Bitmap1,
+    brush: ID2D1BitmapBrush1,
+}
+
+fn fnv1a_bytes(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn fast_bgra_hash(w: u32, h: u32, bgra: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325 ^ ((w as u64) << 32) ^ (h as u64);
+    let len = bgra.len();
+    hash ^= len as u64;
+    if len <= 256 {
+        for &b in bgra {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    } else {
+        let step = (len / 64).max(1);
+        for chunk in bgra.chunks(step) {
+            hash ^= chunk[0] as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    hash
+}
+
+fn static_locale_en_us() -> &'static [u16] {
+    static LOCALE: OnceLock<Vec<u16>> = OnceLock::new();
+    LOCALE.get_or_init(|| "en-US\0".encode_utf16().collect())
+}
+
+fn static_family_wide(font_family: &str) -> Vec<u16> {
+    font_family.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Shared D3D11 + Direct2D 1.1 + DirectWrite + WIC GPU device with persistent resource caches.
 pub struct GfxDevice {
     pub d3d_device: ID3D11Device,
     pub d3d_ctx: ID3D11DeviceContext,
@@ -99,6 +159,27 @@ pub struct GfxDevice {
     pub wic: IWICImagingFactory,
     pub round_stroke: ID2D1StrokeStyle1,
     pub dashed_stroke: ID2D1StrokeStyle1,
+    pub icon_font: &'static str,
+    text_formats: RefCell<HashMap<TextFormatKey, IDWriteTextFormat>>,
+    offscreen_brush: RefCell<Option<ID2D1SolidColorBrush>>,
+    album_cache: RefCell<Option<AlbumArtGpuCache>>,
+}
+
+fn detect_icon_font(dwrite: &IDWriteFactory) -> &'static str {
+    unsafe {
+        let mut coll: Option<IDWriteFontCollection> = None;
+        if dwrite.GetSystemFontCollection(&mut coll, false).is_ok() {
+            if let Some(c) = coll {
+                let wide = static_family_wide("Segoe Fluent Icons");
+                let mut idx = 0u32;
+                let mut exists = BOOL(0);
+                if c.FindFamilyName(PCWSTR(wide.as_ptr()), &mut idx, &mut exists).is_ok() && exists.as_bool() {
+                    return "Segoe Fluent Icons";
+                }
+            }
+        }
+    }
+    "Segoe MDL2 Assets"
 }
 
 impl GfxDevice {
@@ -130,6 +211,7 @@ impl GfxDevice {
             ..Default::default()
         };
         let dashed_stroke = unsafe { d2d_factory.CreateStrokeStyle(&dash_props, None)? };
+        let icon_font = detect_icon_font(&dwrite);
 
         Ok(Self {
             d3d_device,
@@ -141,7 +223,23 @@ impl GfxDevice {
             wic,
             round_stroke,
             dashed_stroke,
+            icon_font,
+            text_formats: RefCell::new(HashMap::with_capacity(32)),
+            offscreen_brush: RefCell::new(None),
+            album_cache: RefCell::new(None),
         })
+    }
+
+    /// Trims D2D internal caches, DXGI temporary surfaces, and OS working set during idle.
+    pub fn trim_gpu_memory(&self) {
+        *self.album_cache.borrow_mut() = None;
+        unsafe {
+            self.d2d_device.ClearResources(0);
+            if let Ok(dxgi3) = self.d3d_device.cast::<IDXGIDevice3>() {
+                dxgi3.Trim();
+            }
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
     }
 
     /// Decodes encoded image bytes (PNG/JPEG/BMP) into premultiplied 32bpp PBGRA pixels via WIC.
@@ -183,12 +281,17 @@ impl GfxDevice {
             ctx.SetTransform(&tx);
             ctx.Clear(Some(&rgba(0, 0, 0, 0.0)));
         }
+        let local_brush = RefCell::new(None);
         let canvas = D2dCanvas {
             ctx: &ctx,
             factory: &self.d2d_factory,
             dwrite: &self.dwrite,
             round_stroke: &self.round_stroke,
             dashed_stroke: &self.dashed_stroke,
+            icon_font: self.icon_font,
+            text_formats: &self.text_formats,
+            solid_brush: &local_brush,
+            album_cache: Some(&self.album_cache),
         };
         let res = f(&canvas);
         unsafe {
@@ -241,6 +344,10 @@ impl GfxDevice {
             dwrite: &self.dwrite,
             round_stroke: &self.round_stroke,
             dashed_stroke: &self.dashed_stroke,
+            icon_font: self.icon_font,
+            text_formats: &self.text_formats,
+            solid_brush: &self.offscreen_brush,
+            album_cache: Some(&self.album_cache),
         };
         f(&canvas);
         unsafe {
@@ -333,6 +440,10 @@ impl GfxDevice {
             dwrite: &self.dwrite,
             round_stroke: &self.round_stroke,
             dashed_stroke: &self.dashed_stroke,
+            icon_font: self.icon_font,
+            text_formats: &self.text_formats,
+            solid_brush: &self.offscreen_brush,
+            album_cache: Some(&self.album_cache),
         };
         f(&canvas);
         unsafe {
@@ -359,6 +470,162 @@ impl GfxDevice {
         }
         Ok(())
     }
+
+    /// Evaluates drawing callbacks on the offscreen D2D context (for layout & hit-testing unit tests).
+    pub fn eval_canvas<F, R>(&self, w_dip: f32, h_dip: f32, f: F) -> Result<R>
+    where
+        F: FnOnce(&D2dCanvas<'_>) -> R,
+    {
+        let target_props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            ..Default::default()
+        };
+        let target_bmp = unsafe {
+            self.offscreen_ctx.CreateBitmap(
+                D2D_SIZE_U {
+                    width: w_dip.round().max(16.0) as u32,
+                    height: h_dip.round().max(16.0) as u32,
+                },
+                None,
+                0,
+                &target_props,
+            )?
+        };
+        unsafe {
+            self.offscreen_ctx.SetTarget(&target_bmp);
+            self.offscreen_ctx.SetDpi(96.0, 96.0);
+            self.offscreen_ctx.BeginDraw();
+            self.offscreen_ctx.SetTransform(&Matrix3x2::identity());
+            self.offscreen_ctx.Clear(Some(&rgba(0, 0, 0, 1.0)));
+        }
+        let canvas = D2dCanvas {
+            ctx: &self.offscreen_ctx,
+            factory: &self.d2d_factory,
+            dwrite: &self.dwrite,
+            round_stroke: &self.round_stroke,
+            dashed_stroke: &self.dashed_stroke,
+            icon_font: self.icon_font,
+            text_formats: &self.text_formats,
+            solid_brush: &self.offscreen_brush,
+            album_cache: Some(&self.album_cache),
+        };
+        let out = f(&canvas);
+        unsafe {
+            let _ = self.offscreen_ctx.EndDraw(None, None);
+            self.offscreen_ctx.SetTarget(None);
+        }
+        Ok(out)
+    }
+
+    /// Creates reusable GPU target and CPU-read staging bitmaps for multi-frame video/animation capture.
+    pub fn create_frame_renderer(
+        &self,
+        px_w: u32,
+        px_h: u32,
+        dpi_scale: f32,
+    ) -> Result<OffscreenFrameRenderer> {
+        let w = px_w.max(16);
+        let h = px_h.max(16);
+        let dpi = 96.0 * dpi_scale.max(0.5);
+        let target_props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: dpi,
+            dpiY: dpi,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            ..Default::default()
+        };
+        let target_bmp = unsafe {
+            self.offscreen_ctx
+                .CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &target_props)?
+        };
+        let read_props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: dpi,
+            dpiY: dpi,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            ..Default::default()
+        };
+        let read_bmp = unsafe {
+            self.offscreen_ctx
+                .CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &read_props)?
+        };
+        Ok(OffscreenFrameRenderer { px_w: w, px_h: h, dpi, target_bmp, read_bmp })
+    }
+}
+
+/// Reusable GPU offscreen render target + staging bitmap for high-throughput frame capture.
+pub struct OffscreenFrameRenderer {
+    pub px_w: u32,
+    pub px_h: u32,
+    dpi: f32,
+    target_bmp: ID2D1Bitmap1,
+    read_bmp: ID2D1Bitmap1,
+}
+
+impl OffscreenFrameRenderer {
+    /// Draws a frame on Direct2D and reads packed 32bpp BGRA bytes into `out_bgra`.
+    pub fn render_bgra<F: FnOnce(&D2dCanvas<'_>)>(
+        &self,
+        gfx: &GfxDevice,
+        out_bgra: &mut Vec<u8>,
+        f: F,
+    ) -> Result<()> {
+        let row_bytes = (self.px_w as usize) * 4;
+        let total_bytes = row_bytes * (self.px_h as usize);
+        if out_bgra.len() != total_bytes {
+            out_bgra.resize(total_bytes, 0);
+        }
+
+        unsafe {
+            gfx.offscreen_ctx.SetTarget(&self.target_bmp);
+            gfx.offscreen_ctx.SetDpi(self.dpi, self.dpi);
+            gfx.offscreen_ctx.BeginDraw();
+            gfx.offscreen_ctx.SetTransform(&Matrix3x2::identity());
+            gfx.offscreen_ctx.Clear(Some(&rgba(0, 0, 0, 1.0)));
+        }
+        let canvas = D2dCanvas {
+            ctx: &gfx.offscreen_ctx,
+            factory: &gfx.d2d_factory,
+            dwrite: &gfx.dwrite,
+            round_stroke: &gfx.round_stroke,
+            dashed_stroke: &gfx.dashed_stroke,
+            icon_font: gfx.icon_font,
+            text_formats: &gfx.text_formats,
+            solid_brush: &gfx.offscreen_brush,
+            album_cache: Some(&gfx.album_cache),
+        };
+        f(&canvas);
+        unsafe {
+            gfx.offscreen_ctx.EndDraw(None, None)?;
+            gfx.offscreen_ctx.SetTarget(None);
+            self.read_bmp.CopyFromBitmap(None, &self.target_bmp, None)?;
+            let mapped = self.read_bmp.Map(D2D1_MAP_OPTIONS_READ)?;
+            let pitch = mapped.pitch as usize;
+            if pitch == row_bytes {
+                let src = std::slice::from_raw_parts(mapped.bits, total_bytes);
+                out_bgra.copy_from_slice(src);
+            } else {
+                for y in 0..(self.px_h as usize) {
+                    let srow = std::slice::from_raw_parts(mapped.bits.add(y * pitch), row_bytes);
+                    out_bgra[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(srow);
+                }
+            }
+            self.read_bmp.Unmap()?;
+        }
+        Ok(())
+    }
 }
 
 /// Unified DirectComposition + DXGI SwapChain surface for Settings & Snip windows,
@@ -370,6 +637,7 @@ pub struct WindowSwapSurface {
     pub dcomp_visual: IDCompositionVisual,
     pub swap_chain: IDXGISwapChain1,
     pub target_bitmap: Option<ID2D1Bitmap1>,
+    solid_brush: RefCell<Option<ID2D1SolidColorBrush>>,
     pub width_px: u32,
     pub height_px: u32,
     pub dpi_scale: f32,
@@ -419,6 +687,7 @@ impl WindowSwapSurface {
             dcomp_visual,
             swap_chain,
             target_bitmap: None,
+            solid_brush: RefCell::new(None),
             width_px: w,
             height_px: h,
             dpi_scale: dpi_scale.max(1.0),
@@ -488,6 +757,10 @@ impl WindowSwapSurface {
             dwrite: &gfx.dwrite,
             round_stroke: &gfx.round_stroke,
             dashed_stroke: &gfx.dashed_stroke,
+            icon_font: gfx.icon_font,
+            text_formats: &gfx.text_formats,
+            solid_brush: &self.solid_brush,
+            album_cache: Some(&gfx.album_cache),
         };
         let res = f(&canvas);
         unsafe {
@@ -499,7 +772,7 @@ impl WindowSwapSurface {
     }
 }
 
-/// Builds Nusa-exact Classic notch silhouette with concave top ears ("telinga cekung") flush at y = top.
+/// Builds Classic notch silhouette with smooth cubic-Bezier (`kappa = 0.5523`) concave top ears.
 pub fn create_concave_notch_geometry(
     factory: &ID2D1Factory1,
     left: f32,
@@ -509,43 +782,42 @@ pub fn create_concave_notch_geometry(
     r_bottom: f32,
     ear: f32,
 ) -> Result<ID2D1PathGeometry> {
+    const KAPPA: f32 = 0.5523;
     let ear = ear.min(w * 0.16).min(h * 0.48).max(2.0);
     let rb = r_bottom.min(w * 0.45).min((h - ear).max(2.0) * 0.85).max(2.0);
     let right = left + w;
     let bottom = top + h;
+    let ear_h = ear * KAPPA;
+    let rb_h = rb * KAPPA;
 
     unsafe {
         let geo = factory.CreatePathGeometry()?;
         let sink = geo.Open()?;
         sink.BeginFigure(pt(left - ear, top), D2D1_FIGURE_BEGIN_FILLED);
         sink.AddLine(pt(right + ear, top));
-        // Top-right concave ear curving inward from top edge into right side
+        // Top-right concave ear: quarter-circle centered at (right + ear, top + ear)
         sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-            point1: pt(right + ear * 0.32, top),
-            point2: pt(right, top + ear * 0.32),
+            point1: pt(right + ear - ear_h, top),
+            point2: pt(right, top + ear - ear_h),
             point3: pt(right, top + ear),
         });
         sink.AddLine(pt(right, bottom - rb));
-        sink.AddArc(&D2D1_ARC_SEGMENT {
-            point: pt(right - rb, bottom),
-            size: D2D_SIZE_F { width: rb, height: rb },
-            rotationAngle: 0.0,
-            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-            arcSize: D2D1_ARC_SIZE_SMALL,
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(right, bottom - rb + rb_h),
+            point2: pt(right - rb + rb_h, bottom),
+            point3: pt(right - rb, bottom),
         });
         sink.AddLine(pt(left + rb, bottom));
-        sink.AddArc(&D2D1_ARC_SEGMENT {
-            point: pt(left, bottom - rb),
-            size: D2D_SIZE_F { width: rb, height: rb },
-            rotationAngle: 0.0,
-            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-            arcSize: D2D1_ARC_SIZE_SMALL,
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(left + rb - rb_h, bottom),
+            point2: pt(left, bottom - rb + rb_h),
+            point3: pt(left, bottom - rb),
         });
         sink.AddLine(pt(left, top + ear));
-        // Top-left concave ear curving outward from left side into top edge
+        // Top-left concave ear: quarter-circle centered at (left - ear, top + ear)
         sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-            point1: pt(left, top + ear * 0.32),
-            point2: pt(left - ear * 0.32, top),
+            point1: pt(left, top + ear - ear_h),
+            point2: pt(left - ear + ear_h, top),
             point3: pt(left - ear, top),
         });
         sink.EndFigure(D2D1_FIGURE_END_CLOSED);
@@ -637,11 +909,92 @@ pub struct D2dCanvas<'a> {
     pub dwrite: &'a IDWriteFactory,
     pub round_stroke: &'a ID2D1StrokeStyle1,
     pub dashed_stroke: &'a ID2D1StrokeStyle1,
+    pub icon_font: &'static str,
+    text_formats: &'a RefCell<HashMap<TextFormatKey, IDWriteTextFormat>>,
+    solid_brush: &'a RefCell<Option<ID2D1SolidColorBrush>>,
+    album_cache: Option<&'a RefCell<Option<AlbumArtGpuCache>>>,
 }
 
 impl<'a> D2dCanvas<'a> {
     fn brush(&self, color: D2D1_COLOR_F) -> Result<ID2D1SolidColorBrush> {
-        unsafe { self.ctx.CreateSolidColorBrush(&color, None) }
+        let existing = self.solid_brush.borrow().clone();
+        if let Some(b) = existing {
+            unsafe {
+                b.SetColor(&color);
+            }
+            return Ok(b);
+        }
+        let b = unsafe { self.ctx.CreateSolidColorBrush(&color, None)? };
+        *self.solid_brush.borrow_mut() = Some(b.clone());
+        Ok(b)
+    }
+
+    fn text_format(
+        &self,
+        font_family: &str,
+        size: f32,
+        weight: FontWeight,
+        align: TextAlign,
+        wrap: bool,
+    ) -> Option<IDWriteTextFormat> {
+        let key = TextFormatKey {
+            family_hash: fnv1a_bytes(font_family.as_bytes()),
+            size_tenths: (size.max(4.0) * 10.0).round() as u16,
+            weight_u8: match weight {
+                FontWeight::Normal => 0,
+                FontWeight::SemiBold => 1,
+                FontWeight::Bold => 2,
+            },
+            align_u8: match align {
+                TextAlign::Left => 0,
+                TextAlign::Center => 1,
+                TextAlign::Right => 2,
+            },
+            wrap,
+        };
+        if let Some(hit) = self.text_formats.borrow().get(&key).cloned() {
+            return Some(hit);
+        }
+
+        let family_w = static_family_wide(font_family);
+        let locale = static_locale_en_us();
+        let dw_weight = match weight {
+            FontWeight::Normal => DWRITE_FONT_WEIGHT_NORMAL,
+            FontWeight::SemiBold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            FontWeight::Bold => DWRITE_FONT_WEIGHT_BOLD,
+        };
+        let fmt = unsafe {
+            self.dwrite
+                .CreateTextFormat(
+                    PCWSTR(family_w.as_ptr()),
+                    None,
+                    dw_weight,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size,
+                    PCWSTR(locale.as_ptr()),
+                )
+                .ok()?
+        };
+        unsafe {
+            let _ = fmt.SetTextAlignment(match align {
+                TextAlign::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+                TextAlign::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+                TextAlign::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            });
+            let _ = fmt.SetParagraphAlignment(if wrap {
+                DWRITE_PARAGRAPH_ALIGNMENT_NEAR
+            } else {
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER
+            });
+            let _ = fmt.SetWordWrapping(if wrap {
+                DWRITE_WORD_WRAPPING_WRAP
+            } else {
+                DWRITE_WORD_WRAPPING_NO_WRAP
+            });
+        }
+        self.text_formats.borrow_mut().insert(key, fmt.clone());
+        Some(fmt)
     }
 
     pub fn fill_rounded_rect(&self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: D2D1_COLOR_F) {
@@ -665,6 +1018,106 @@ impl<'a> D2dCanvas<'a> {
         }
     }
 
+    pub fn draw_circle(&self, cx: f32, cy: f32, r: f32, stroke: f32, color: D2D1_COLOR_F) {
+        if let Ok(b) = self.brush(color) {
+            let e = D2D1_ELLIPSE { point: pt(cx, cy), radiusX: r, radiusY: r };
+            unsafe { self.ctx.DrawEllipse(&e, &b, stroke, None); }
+        }
+    }
+
+    pub fn draw_polyline(&self, points: &[(f32, f32)], stroke: f32, closed: bool, color: D2D1_COLOR_F) {
+        if points.len() < 2 {
+            return;
+        }
+        if let Ok(b) = self.brush(color) {
+            unsafe {
+                if let Ok(geo) = self.factory.CreatePathGeometry() {
+                    if let Ok(sink) = geo.Open() {
+                        sink.BeginFigure(pt(points[0].0, points[0].1), D2D1_FIGURE_BEGIN_HOLLOW);
+                        for p in &points[1..] {
+                            sink.AddLine(pt(p.0, p.1));
+                        }
+                        sink.EndFigure(if closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+                        let _ = sink.Close();
+                        self.ctx.DrawGeometry(&geo, &b, stroke, self.round_stroke);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn fill_polygon(&self, points: &[(f32, f32)], color: D2D1_COLOR_F) {
+        if points.len() < 3 {
+            return;
+        }
+        if let Ok(b) = self.brush(color) {
+            unsafe {
+                if let Ok(geo) = self.factory.CreatePathGeometry() {
+                    if let Ok(sink) = geo.Open() {
+                        sink.BeginFigure(pt(points[0].0, points[0].1), D2D1_FIGURE_BEGIN_FILLED);
+                        for p in &points[1..] {
+                            sink.AddLine(pt(p.0, p.1));
+                        }
+                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        let _ = sink.Close();
+                        self.ctx.FillGeometry(&geo, &b, None);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draws a closed cubic-Bezier path (`start` followed by `(c1, c2, end)` segments).
+    pub fn fill_cubic_path(&self, start: (f32, f32), segs: &[((f32, f32), (f32, f32), (f32, f32))], color: D2D1_COLOR_F) {
+        if segs.is_empty() {
+            return;
+        }
+        if let Ok(b) = self.brush(color) {
+            unsafe {
+                if let Ok(geo) = self.factory.CreatePathGeometry() {
+                    if let Ok(sink) = geo.Open() {
+                        sink.BeginFigure(pt(start.0, start.1), D2D1_FIGURE_BEGIN_FILLED);
+                        for &(c1, c2, end) in segs {
+                            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                                point1: pt(c1.0, c1.1),
+                                point2: pt(c2.0, c2.1),
+                                point3: pt(end.0, end.1),
+                            });
+                        }
+                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        let _ = sink.Close();
+                        self.ctx.FillGeometry(&geo, &b, None);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn draw_cubic_path(&self, start: (f32, f32), segs: &[((f32, f32), (f32, f32), (f32, f32))], stroke: f32, closed: bool, color: D2D1_COLOR_F) {
+        if segs.is_empty() {
+            return;
+        }
+        if let Ok(b) = self.brush(color) {
+            unsafe {
+                if let Ok(geo) = self.factory.CreatePathGeometry() {
+                    if let Ok(sink) = geo.Open() {
+                        sink.BeginFigure(pt(start.0, start.1), D2D1_FIGURE_BEGIN_HOLLOW);
+                        for &(c1, c2, end) in segs {
+                            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                                point1: pt(c1.0, c1.1),
+                                point2: pt(c2.0, c2.1),
+                                point3: pt(end.0, end.1),
+                            });
+                        }
+                        sink.EndFigure(if closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+                        let _ = sink.Close();
+                        self.ctx.DrawGeometry(&geo, &b, stroke, self.round_stroke);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn with_rect_clip<F: FnOnce()>(&self, x: f32, y: f32, w: f32, h: f32, f: F) {
         let rc = rect_f(x, y, w, h);
         unsafe {
@@ -673,6 +1126,17 @@ impl<'a> D2dCanvas<'a> {
         f();
         unsafe {
             self.ctx.PopAxisAlignedClip();
+        }
+    }
+
+    pub fn with_scaled_origin(&self, x: f32, y: f32, scale: f32, draw: impl FnOnce()) {
+        unsafe {
+            let mut original = Matrix3x2::identity();
+            self.ctx.GetTransform(&mut original);
+            let local = Matrix3x2 { M11: scale, M22: scale, M31: x, M32: y, ..Matrix3x2::identity() };
+            self.ctx.SetTransform(&(local * original));
+            draw();
+            self.ctx.SetTransform(&original);
         }
     }
 
@@ -793,10 +1257,10 @@ impl<'a> D2dCanvas<'a> {
         };
         if let Some(g) = geom {
             let margin = if classic { ear + 4.0 } else { 2.0 };
-            let params = D2D1_LAYER_PARAMETERS1 {
+            let mut params = D2D1_LAYER_PARAMETERS1 {
                 contentBounds: rect_f(left - margin, top, w + margin * 2.0, h + 2.0),
                 geometricMask: std::mem::ManuallyDrop::new(Some(g)),
-                maskAntialiasMode: windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 maskTransform: Matrix3x2::identity(),
                 opacity: 1.0,
                 opacityBrush: std::mem::ManuallyDrop::new(None),
@@ -808,6 +1272,78 @@ impl<'a> D2dCanvas<'a> {
             f();
             unsafe {
                 self.ctx.PopLayer();
+                std::mem::ManuallyDrop::drop(&mut params.geometricMask);
+            }
+        } else {
+            f();
+        }
+    }
+
+    pub fn with_opacity_layer<F: FnOnce()>(
+        &self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        opacity: f32,
+        f: F,
+    ) {
+        let op = opacity.clamp(0.0, 1.0);
+        if op <= 0.001 {
+            return;
+        }
+        if op >= 0.999 {
+            f();
+            return;
+        }
+        let params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: rect_f(x, y, w, h),
+            geometricMask: std::mem::ManuallyDrop::new(None),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: op,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        unsafe {
+            self.ctx.PushLayer(&params, None);
+        }
+        f();
+        unsafe {
+            self.ctx.PopLayer();
+        }
+    }
+
+    pub fn with_rounded_clip<F: FnOnce()>(
+        &self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        f: F,
+    ) {
+        use windows::Win32::Graphics::Direct2D::ID2D1Geometry;
+        let rr = D2D1_ROUNDED_RECT { rect: rect_f(x, y, w, h), radiusX: radius, radiusY: radius };
+        let geom: Option<ID2D1Geometry> =
+            unsafe { self.factory.CreateRoundedRectangleGeometry(&rr).ok().map(|g| g.into()) };
+        if let Some(g) = geom {
+            let mut params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: rect_f(x, y, w, h),
+                geometricMask: std::mem::ManuallyDrop::new(Some(g)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            unsafe {
+                self.ctx.PushLayer(&params, None);
+            }
+            f();
+            unsafe {
+                self.ctx.PopLayer();
+                std::mem::ManuallyDrop::drop(&mut params.geometricMask);
             }
         } else {
             f();
@@ -838,45 +1374,76 @@ impl<'a> D2dCanvas<'a> {
     }
 
     pub fn draw_bgra_rounded(&self, w: u32, h: u32, bgra: &[u8], x: f32, y: f32, dw: f32, dh: f32, radius: f32) {
-        if w == 0 || h == 0 || bgra.len() < (w * h * 4) as usize {
+        if w == 0 || h == 0 || dw <= 0.5 || dh <= 0.5 || bgra.len() < (w * h * 4) as usize {
             return;
         }
-        let props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            bitmapOptions: D2D1_BITMAP_OPTIONS(0),
-            ..Default::default()
-        };
-        unsafe {
-            let Ok(bmp) = self.ctx.CreateBitmap(
-                D2D_SIZE_U { width: w, height: h },
-                Some(bgra.as_ptr() as *const _),
-                w * 4,
-                &props,
-            ) else {
-                return;
+        let hash = fast_bgra_hash(w, h, bgra);
+        let cached_brush = self.album_cache.and_then(|cell| {
+            let borrow = cell.borrow();
+            borrow
+                .as_ref()
+                .filter(|c| c.hash == hash && c.w == w && c.h == h)
+                .map(|c| c.brush.clone())
+        });
+
+        let brush: ID2D1BitmapBrush1 = if let Some(b) = cached_brush {
+            b
+        } else {
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS(0),
+                ..Default::default()
             };
-            let rr = D2D1_ROUNDED_RECT { rect: rect_f(x, y, dw, dh), radiusX: radius, radiusY: radius };
-            if let Ok(clip) = self.factory.CreateRoundedRectangleGeometry(&rr) {
-                let layer_params = D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: rect_f(x, y, dw, dh),
-                    geometricMask: std::mem::ManuallyDrop::new(Some(clip.into())),
-                    maskAntialiasMode: windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    maskTransform: Matrix3x2::identity(),
-                    opacity: 1.0,
-                    opacityBrush: std::mem::ManuallyDrop::new(None),
-                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            unsafe {
+                let Ok(bmp) = self.ctx.CreateBitmap(
+                    D2D_SIZE_U { width: w, height: h },
+                    Some(bgra.as_ptr() as *const _),
+                    w * 4,
+                    &props,
+                ) else {
+                    return;
                 };
-                self.ctx.PushLayer(&layer_params, None);
-                let dst = rect_f(x, y, dw, dh);
-                let src = rect_f(0.0, 0.0, w as f32, h as f32);
-                self.ctx.DrawBitmap(&bmp, Some(&dst), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, Some(&src), None);
-                self.ctx.PopLayer();
+                let Ok(bmp_base) = bmp.cast::<ID2D1Bitmap>() else {
+                    return;
+                };
+                let bprops = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                    extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                    extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                    interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+                };
+                let Ok(new_brush) = self.ctx.CreateBitmapBrush(&bmp_base, Some(&bprops), None) else {
+                    return;
+                };
+                if let Some(cell) = self.album_cache {
+                    *cell.borrow_mut() = Some(AlbumArtGpuCache {
+                        hash,
+                        w,
+                        h,
+                        bitmap: bmp,
+                        brush: new_brush.clone(),
+                    });
+                }
+                new_brush
             }
+        };
+
+        let mat = Matrix3x2 {
+            M11: dw / (w as f32),
+            M12: 0.0,
+            M21: 0.0,
+            M22: dh / (h as f32),
+            M31: x,
+            M32: y,
+        };
+        let rr = D2D1_ROUNDED_RECT { rect: rect_f(x, y, dw, dh), radiusX: radius, radiusY: radius };
+        unsafe {
+            brush.SetTransform(&mat);
+            self.ctx.FillRoundedRectangle(&rr, &brush);
         }
     }
 
@@ -958,7 +1525,7 @@ impl<'a> D2dCanvas<'a> {
 
     pub fn draw_fluent_icon(&self, glyph: &str, x: f32, y: f32, w: f32, h: f32, size: f32, color: D2D1_COLOR_F) {
         self.draw_text_font(
-            "Segoe Fluent Icons",
+            self.icon_font,
             glyph,
             x,
             y,
@@ -973,28 +1540,15 @@ impl<'a> D2dCanvas<'a> {
     }
 
     pub fn measure_text_width(&self, text: &str, size: f32, weight: FontWeight) -> f32 {
-        let family: Vec<u16> = crate::ui::theme::ThemeTokens::FONT_UI
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let locale: Vec<u16> = "en-US\0".encode_utf16().collect();
-        let dw_weight = match weight {
-            FontWeight::Normal => DWRITE_FONT_WEIGHT_NORMAL,
-            FontWeight::SemiBold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            FontWeight::Bold => DWRITE_FONT_WEIGHT_BOLD,
-        };
-        unsafe {
-            if let Ok(fmt) = self.dwrite.CreateTextFormat(
-                PCWSTR(family.as_ptr()),
-                None,
-                dw_weight,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                size,
-                PCWSTR(locale.as_ptr()),
-            ) {
-                let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                let wide: Vec<u16> = text.encode_utf16().collect();
+        if let Some(fmt) = self.text_format(
+            crate::ui::theme::ThemeTokens::FONT_UI,
+            size,
+            weight,
+            TextAlign::Left,
+            false,
+        ) {
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            unsafe {
                 if let Ok(layout) = self.dwrite.CreateTextLayout(&wide, &fmt, 2000.0, 100.0) {
                     let mut metrics = DWRITE_TEXT_METRICS::default();
                     if layout.GetMetrics(&mut metrics).is_ok() {
@@ -1055,51 +1609,21 @@ impl<'a> D2dCanvas<'a> {
         wrap: bool,
         color: D2D1_COLOR_F,
     ) {
-        let family: Vec<u16> = font_family.encode_utf16().chain(std::iter::once(0)).collect();
-        let locale: Vec<u16> = "en-US\0".encode_utf16().collect();
-        let dw_weight = match weight {
-            FontWeight::Normal => DWRITE_FONT_WEIGHT_NORMAL,
-            FontWeight::SemiBold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            FontWeight::Bold => DWRITE_FONT_WEIGHT_BOLD,
+        let Some(fmt) = self.text_format(font_family, size, weight, align, wrap) else {
+            return;
         };
-        unsafe {
-            let fmt: Result<IDWriteTextFormat> = self.dwrite.CreateTextFormat(
-                PCWSTR(family.as_ptr()),
-                None,
-                dw_weight,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                size,
-                PCWSTR(locale.as_ptr()),
-            );
-            if let Ok(fmt) = fmt {
-                let _ = fmt.SetTextAlignment(match align {
-                    TextAlign::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
-                    TextAlign::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
-                    TextAlign::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
-                });
-                let _ = fmt.SetParagraphAlignment(if wrap {
-                    DWRITE_PARAGRAPH_ALIGNMENT_NEAR
-                } else {
-                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER
-                });
-                let _ = fmt.SetWordWrapping(if wrap {
-                    DWRITE_WORD_WRAPPING_WRAP
-                } else {
-                    DWRITE_WORD_WRAPPING_NO_WRAP
-                });
-                if let Ok(b) = self.brush(color) {
-                    let wide: Vec<u16> = text.encode_utf16().collect();
-                    let r = rect_f(x, y, w, h);
-                    self.ctx.DrawText(
-                        &wide,
-                        &fmt,
-                        &r,
-                        &b,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
+        if let Ok(b) = self.brush(color) {
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            let r = rect_f(x, y, w, h);
+            unsafe {
+                self.ctx.DrawText(
+                    &wide,
+                    &fmt,
+                    &r,
+                    &b,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
             }
         }
     }
@@ -1193,4 +1717,25 @@ fn write_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
         }
     }
     out.extend_from_slice(&(!crc).to_be_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_font_resolves_for_win10_or_win11() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+            );
+        }
+        let gfx = GfxDevice::new().expect("GfxDevice");
+        assert!(
+            gfx.icon_font == "Segoe Fluent Icons" || gfx.icon_font == "Segoe MDL2 Assets",
+            "unexpected icon font: {}",
+            gfx.icon_font
+        );
+    }
 }

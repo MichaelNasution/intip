@@ -27,8 +27,10 @@ use windows::Win32::System::WinRT::{
     DQTYPE_THREAD_CURRENT, RO_INIT_SINGLETHREADED,
 };
 
-pub const COMPACT_SURF_W: f32 = 440.0;
-pub const COMPACT_SURF_H: f32 = 48.0;
+pub const COMPACT_SURF_W: f32 = 480.0;
+pub const COMPACT_SURF_H: f32 = 72.0;
+pub const PAGE_SURF_W: f32 = 648.0;
+pub const PAGE_SURF_H: f32 = 280.0;
 
 pub fn color_argb(a: u8, r: u8, g: u8, b: u8) -> Color {
     Color { A: a, R: r, G: g, B: b }
@@ -49,7 +51,7 @@ impl IGeometrySource2DInterop_Impl for D2dGeometrySource_Impl {
     }
 }
 
-/// GPU visual tree mirroring Nusa: sibling DropShadow behind clipped notch_container with 5-bar waveform.
+/// GPU visual tree: sibling DropShadow behind clipped notch_container with 5-bar waveform.
 pub struct NotchCompositor {
     pub dispatcher: DispatcherQueueController,
     pub compositor: Compositor,
@@ -82,6 +84,7 @@ pub struct NotchCompositor {
     pub glass_supported: bool,
     pub dpi_scale: f32,
     pub size_scale: f32,
+    last_geom_key: Option<(i32, i32, i32, i32, i32, i32, bool)>,
 }
 
 impl NotchCompositor {
@@ -172,18 +175,21 @@ impl NotchCompositor {
         )?;
         notch_container.Children()?.InsertAtTop(&compact_visual)?;
 
-        let page_a_surface = gfx.create_surface(&graphics_device, 520.0, 202.0, eff_scale)?;
-        let page_a_visual = make_surface_visual(&compositor, &page_a_surface, 520.0 * eff_scale, 202.0 * eff_scale)?;
+        let page_a_surface = gfx.create_surface(&graphics_device, PAGE_SURF_W, PAGE_SURF_H, eff_scale)?;
+        let page_a_visual =
+            make_surface_visual(&compositor, &page_a_surface, PAGE_SURF_W * eff_scale, PAGE_SURF_H * eff_scale)?;
         page_a_visual.SetOpacity(0.0)?;
         notch_container.Children()?.InsertAtTop(&page_a_visual)?;
 
-        let page_b_surface = gfx.create_surface(&graphics_device, 520.0, 202.0, eff_scale)?;
-        let page_b_visual = make_surface_visual(&compositor, &page_b_surface, 520.0 * eff_scale, 202.0 * eff_scale)?;
+        let page_b_surface = gfx.create_surface(&graphics_device, PAGE_SURF_W, PAGE_SURF_H, eff_scale)?;
+        let page_b_visual =
+            make_surface_visual(&compositor, &page_b_surface, PAGE_SURF_W * eff_scale, PAGE_SURF_H * eff_scale)?;
         page_b_visual.SetOpacity(0.0)?;
         notch_container.Children()?.InsertAtTop(&page_b_visual)?;
 
-        let blur_surface = gfx.create_surface(&graphics_device, 520.0, 202.0, eff_scale)?;
-        let blur_visual = make_surface_visual(&compositor, &blur_surface, 520.0 * eff_scale, 202.0 * eff_scale)?;
+        let blur_surface = gfx.create_surface(&graphics_device, PAGE_SURF_W, PAGE_SURF_H, eff_scale)?;
+        let blur_visual =
+            make_surface_visual(&compositor, &blur_surface, PAGE_SURF_W * eff_scale, PAGE_SURF_H * eff_scale)?;
         blur_visual.SetOpacity(0.0)?;
         notch_container.Children()?.InsertAtTop(&blur_visual)?;
 
@@ -232,7 +238,12 @@ impl NotchCompositor {
             glass_supported,
             dpi_scale,
             size_scale,
+            last_geom_key: None,
         })
+    }
+
+    pub fn trim_resources(&self, gfx: &GfxDevice) {
+        gfx.trim_gpu_memory();
     }
 
     pub fn set_notch_geometry(
@@ -255,6 +266,20 @@ impl NotchCompositor {
         let h_px = (h_dip * s).round();
         let r_px = (r_dip * s).max(1.0);
         let ear_px = (ear_dip * s).max(2.0);
+
+        let key = (
+            (left_px * 10.0) as i32,
+            (top_px * 10.0) as i32,
+            (w_px * 10.0) as i32,
+            (h_px * 10.0) as i32,
+            (r_px * 10.0) as i32,
+            (ear_px * 10.0) as i32,
+            classic,
+        );
+        if self.last_geom_key == Some(key) {
+            return;
+        }
+        self.last_geom_key = Some(key);
 
         if classic {
             if !self.using_path_clip {
@@ -312,9 +337,21 @@ impl NotchCompositor {
 
         let compact_w_scaled = COMPACT_SURF_W * sc_mult;
         let compact_x = (win_w_dip - compact_w_scaled) * 0.5;
+        let c_scale = lerp(1.0, 0.94, open_t) * live_scale_ratio.clamp(0.5, 1.5);
+        let compact_dy = lerp(0.0, 4.0 * sc_mult, open_t);
+        let _ = self.compact_visual.SetCenterPoint(Vector3 {
+            X: (COMPACT_SURF_W * 0.5) * eff,
+            Y: 0.0,
+            Z: 0.0,
+        });
+        let _ = self.compact_visual.SetScale(Vector3 {
+            X: c_scale,
+            Y: c_scale,
+            Z: 1.0,
+        });
         let _ = self.compact_visual.SetOffset(Vector3 {
             X: compact_x * s,
-            Y: top_y * s,
+            Y: (top_y + compact_dy) * s,
             Z: 0.0,
         });
 
@@ -325,9 +362,9 @@ impl NotchCompositor {
 
         let _ = self.compact_visual.SetOpacity(compact_op);
 
-        let surf_w_scaled = 520.0 * sc_mult;
+        let surf_w_scaled = PAGE_SURF_W * sc_mult;
         let page_x = (win_w_dip - surf_w_scaled) * 0.5;
-        let cp = Vector3 { X: 260.0 * eff, Y: 0.0, Z: 0.0 };
+        let cp = Vector3 { X: (PAGE_SURF_W * 0.5) * eff, Y: 0.0, Z: 0.0 };
         let sc = Vector3 { X: scale, Y: scale, Z: 1.0 };
         let _ = self.page_a_visual.SetCenterPoint(cp);
         let _ = self.page_b_visual.SetCenterPoint(cp);
@@ -375,7 +412,7 @@ impl NotchCompositor {
             let _ = self.page_b_visual.SetOffset(Vector3 { X: page_x * s, Y: (top_y + offset_y) * s, Z: 0.0 });
             let _ = self.page_a_visual.SetOpacity(page_op * sharp_mult * (1.0 - t));
             let _ = self.page_b_visual.SetOpacity(page_op * sharp_mult * t);
-        } else if (page_b_slide && slide_t < 0.999 && !scrub_canceling) || (scrub_canceling && slide_t > 0.001) {
+        } else if (page_b_slide && !scrub_canceling) || (scrub_canceling && slide_t > 0.001) {
             if scrub_canceling && !page_b_slide {
                 let ax = page_x - slide_dir * slide_t * page_w_dip * 0.16;
                 let _ = self.page_a_visual.SetOffset(Vector3 { X: ax * s, Y: (top_y + offset_y) * s, Z: 0.0 });
@@ -453,18 +490,19 @@ impl NotchCompositor {
         cur_h_dip: f32,
         classic: bool,
         is_expanded: bool,
+        raised_header: bool,
     ) {
         let s = self.dpi_scale;
         let sc = self.size_scale;
         let notch_left = (win_w_dip - cur_w_dip) * 0.5;
         let top_y = if classic { 0.0 } else { 8.0 };
         let x0 = if is_expanded {
-            notch_left + cur_w_dip - 36.0 * sc
+            notch_left + cur_w_dip - 47.0 * sc
         } else {
             notch_left + cur_w_dip - 32.0 * sc
         };
         let y0 = if is_expanded {
-            top_y + 8.5 * sc
+            top_y + (if raised_header { 20.5 } else { 8.5 }) * sc
         } else {
             top_y + (cur_h_dip - 13.0 * sc) * 0.5
         };
@@ -485,6 +523,11 @@ impl NotchCompositor {
         } else {
             let _ = self.root.SetOpacity(to_opacity);
         }
+    }
+
+    pub fn set_root_opacity_immediate(&self, opacity: f32) {
+        let _ = self.root.StopAnimation(h!("Opacity"));
+        let _ = self.root.SetOpacity(opacity);
     }
 
     pub fn effective_scale(&self) -> f32 {
@@ -520,12 +563,31 @@ impl NotchCompositor {
             COMPACT_SURF_W * eff,
             COMPACT_SURF_H * eff,
         )?;
-        self.page_a_surface = gfx.create_surface(&self.graphics_device, 520.0, 202.0, eff)?;
-        rebind_surface(&self.compositor, &self.page_a_visual, &self.page_a_surface, 520.0 * eff, 202.0 * eff)?;
-        self.page_b_surface = gfx.create_surface(&self.graphics_device, 520.0, 202.0, eff)?;
-        rebind_surface(&self.compositor, &self.page_b_visual, &self.page_b_surface, 520.0 * eff, 202.0 * eff)?;
-        self.blur_surface = gfx.create_surface(&self.graphics_device, 520.0, 202.0, eff)?;
-        rebind_surface(&self.compositor, &self.blur_visual, &self.blur_surface, 520.0 * eff, 202.0 * eff)?;
+        self.page_a_surface = gfx.create_surface(&self.graphics_device, PAGE_SURF_W, PAGE_SURF_H, eff)?;
+        rebind_surface(
+            &self.compositor,
+            &self.page_a_visual,
+            &self.page_a_surface,
+            PAGE_SURF_W * eff,
+            PAGE_SURF_H * eff,
+        )?;
+        self.page_b_surface = gfx.create_surface(&self.graphics_device, PAGE_SURF_W, PAGE_SURF_H, eff)?;
+        rebind_surface(
+            &self.compositor,
+            &self.page_b_visual,
+            &self.page_b_surface,
+            PAGE_SURF_W * eff,
+            PAGE_SURF_H * eff,
+        )?;
+        self.blur_surface = gfx.create_surface(&self.graphics_device, PAGE_SURF_W, PAGE_SURF_H, eff)?;
+        rebind_surface(
+            &self.compositor,
+            &self.blur_visual,
+            &self.blur_surface,
+            PAGE_SURF_W * eff,
+            PAGE_SURF_H * eff,
+        )?;
+        self.last_geom_key = None;
         for bar in &self.eq_bars {
             bar.SetSize(Vector2 { X: 2.1 * eff, Y: 13.0 * eff })?;
             bar.SetCenterPoint(Vector3 { X: 1.05 * eff, Y: 6.5 * eff, Z: 0.0 })?;
@@ -592,8 +654,15 @@ mod tests {
         let surf = gfx.create_surface(&c_gfx, 320.0, 64.0, 1.0).expect("create_surface");
         gfx.draw_to_surface(&surf, 1.0, |canvas| {
             canvas.fill_rounded_rect(0.0, 0.0, 320.0, 64.0, 14.0, rgba(0, 0, 0, 1.0));
+            let px = vec![200u8; 16 * 16 * 4];
+            canvas.draw_bgra_rounded(16, 16, &px, 8.0, 8.0, 48.0, 48.0, 8.0);
         })
         .expect("draw_to_surface");
+        gfx.draw_to_surface(&surf, 1.0, |canvas| {
+            let px = vec![200u8; 16 * 16 * 4];
+            canvas.draw_bgra_rounded(16, 16, &px, 8.0, 8.0, 48.0, 48.0, 8.0);
+        })
+        .expect("draw_to_surface cached");
 
         let path_geo = create_concave_notch_geometry(&gfx.d2d_factory, 20.0, 0.0, 400.0, 180.0, 26.0, 17.0)
             .expect("create_concave_notch_geometry");
