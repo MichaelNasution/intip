@@ -260,6 +260,24 @@ fn params_for_method(method: &str) -> MethodParams {
     }
 }
 
+/// Resolves the canonical UTC offset for a city coordinate so calculations stay consistent
+/// even when the user selects a city in another timezone or runs on a UTC host.
+pub fn effective_tz_hours(lat: f64, lon: f64) -> f64 {
+    if let Some(city) = PRAYER_CITIES
+        .iter()
+        .find(|c| (c.lat - lat).abs() <= 0.25 && (c.lon - lon).abs() <= 0.25)
+    {
+        return city.tz_hours as f64;
+    }
+    let solar_tz = (lon / 15.0).round();
+    let local_tz = local_utc_offset_hours();
+    if (local_tz - solar_tz).abs() <= 2.5 {
+        local_tz
+    } else {
+        solar_tz
+    }
+}
+
 #[cfg(test)]
 pub fn compute_prayer_times(lat: f64, lon: f64, method: &str) -> Vec<PrayerEntry> {
     compute_prayer_times_shifted(lat, lon, method, [0; 5])
@@ -271,8 +289,19 @@ pub fn compute_prayer_times_shifted(
     method: &str,
     shifts: [i8; 5],
 ) -> Vec<PrayerEntry> {
+    compute_prayer_times_with_tz(lat, lon, effective_tz_hours(lat, lon), method, shifts)
+}
+
+/// Computes the five daily prayer times for a coordinate using an explicit UTC offset in hours.
+pub fn compute_prayer_times_with_tz(
+    lat: f64,
+    lon: f64,
+    tz_hours: f64,
+    method: &str,
+    shifts: [i8; 5],
+) -> Vec<PrayerEntry> {
     let now = LocalDateTime::now();
-    let tz = local_utc_offset_hours();
+    let tz = tz_hours;
     let jd = to_julian_day(now.year, now.month as i32, now.day as i32) - lon / 360.0;
     let (decl, eq_time) = sun_position(jd + 0.5);
     let dhuhr = fix_hour(12.0 + tz - lon / 15.0 - eq_time);
@@ -394,7 +423,24 @@ fn hours_to_min(h: f64) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_prayer_times, compute_prayer_times_shifted, PRAYER_CITIES, PRAYER_METHODS};
+    use super::{
+        compute_prayer_times, compute_prayer_times_shifted, compute_prayer_times_with_tz,
+        effective_tz_hours, PRAYER_CITIES, PRAYER_METHODS,
+    };
+
+    #[test]
+    fn effective_tz_and_explicit_tz_stay_ordered_across_hosts() {
+        assert_eq!(effective_tz_hours(-6.2088, 106.8456), 7.0);
+        let sched = compute_prayer_times_with_tz(-6.2088, 106.8456, 7.0, "Kemenag RI", [0; 5]);
+        assert_eq!(sched.len(), 5);
+        assert!(
+            sched[0].minutes < sched[1].minutes
+                && sched[1].minutes < sched[2].minutes
+                && sched[2].minutes < sched[3].minutes
+                && sched[3].minutes < sched[4].minutes,
+            "explicit UTC+7 schedule must be strictly ordered: {sched:?}"
+        );
+    }
 
     #[test]
     fn computes_five_ordered_prayers() {
