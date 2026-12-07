@@ -1,10 +1,15 @@
-# Intip v1.4.0 — 100% Free Living Notch + Microsoft Notes Split View
+# Intip v1.4.1 — Live IHSG Notch + Microsoft Notes Split View
 
-**Intip v1.4.0** delivers a completely free, unlocked native Rust living notch for **Windows 10 and Windows 11** (`Windows.UI.Composition` + Direct2D + DirectWrite + WinRT), now featuring two-way **Microsoft OneNote & Sticky Notes** management in a smooth 4D spring-morphed Split To-Do workspace.
+**Intip v1.4.1** adds a live **IHSG (`^JKSE`)** market ticker option to the closed notch alongside the **100% Free** living notch and **Microsoft OneNote & Sticky Notes** Split To-Do workspace from v1.4.0.
 
 ---
 
-## What's New in v1.4.0
+## What's New in v1.4.1
+- **Live IHSG (`^JKSE`) Closed Notch**: Choose **Clock**, **IHSG**, or **Both** under **Settings → General → Notch → Default view** (`160×34` / `210×34` / `264×34` spring-morphed pill with live price, signed `%` change, and 1-minute background updates).
+
+---
+
+## Included from v1.4.0
 
 ### Microsoft Notes Integration & Split To-Do List (`644×252` DIP Morph)
 - **Split To-Do + Notes Workspace**: Tap the yellow **Notes** button beside Calendar in To-Do to smoothly spring-morph (`396×172` → `644×252` DIP) into side-by-side **Tasks** + **Microsoft Notes**, or switch 1-click between **Notes** and **Calendar**.

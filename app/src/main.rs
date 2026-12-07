@@ -120,6 +120,7 @@ const WM_NET_CHANGED: u32 = WM_APP + 32;
 const WM_API_KEY_VERIFIED: u32 = WM_APP + 33;
 const WM_NOTES_SYNCED: u32 = WM_APP + 34;
 const WM_NOTE_PUSHED: u32 = WM_APP + 35;
+const WM_IHSG_UPDATED: u32 = WM_APP + 36;
 
 static WM_TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
@@ -303,7 +304,7 @@ fn main() {
         if let Some(tab) = settings_tab_shot {
             if let Ok(gfx) = GfxDevice::new() {
                 let ui = SettingsUiState::default();
-                let _ = gfx.render_offscreen_png(&out_path, SETTINGS_W, SETTINGS_H, 1.0, |canvas: &D2dCanvas<'_>| {
+                let _ = gfx.render_offscreen_png(&out_path, SETTINGS_W, SETTINGS_H, 1.5, |canvas: &D2dCanvas<'_>| {
                     canvas.fill_rounded_rect(0.0, 0.0, SETTINGS_W, SETTINGS_H, 12.0, ThemeTokens::settings_bg());
                     let _ = draw_settings_canvas(canvas, &state, tab, 0.0, &ui, None, None, SETTINGS_W, SETTINGS_H);
                 });
@@ -321,7 +322,37 @@ fn main() {
             }
             "closed" => {
                 rt.is_playing = false;
-                (false, CompactKind::Idle, notch::geometry::GEOM_CLOSED)
+                (
+                    false,
+                    CompactKind::Idle,
+                    notch::geometry::compact_idle_geom(&state.settings.idle_notch_view, state.settings.show_date_time),
+                )
+            }
+            "closed-ihsg" | "closed-both" => {
+                rt.is_playing = false;
+                let view = if screenshot_state == "closed-both" {
+                    state.settings.show_date_time = true;
+                    "Both"
+                } else {
+                    "IHSG"
+                };
+                state.settings.idle_notch_view = view.into();
+                if services::fetch_ihsg_sync().is_none() {
+                    services::seed_ihsg_fallback_if_unloaded(services::IhsgSnapshot {
+                        price: 7285.42,
+                        prev_close: 7210.0,
+                        change: 75.42,
+                        change_pct: 1.046,
+                        updated_hhmm: "10:15".into(),
+                        loaded: true,
+                        failed: false,
+                    });
+                }
+                (
+                    false,
+                    CompactKind::Idle,
+                    notch::geometry::compact_idle_geom(view, state.settings.show_date_time),
+                )
             }
             "media" => {
                 rt.is_playing = true;
@@ -556,7 +587,8 @@ fn main() {
         let canvas_h = (geom.h + pad_y).max(70.0);
 
         if let Ok(gfx) = GfxDevice::new() {
-            let _ = gfx.render_offscreen_png(&out_path, canvas_w, canvas_h, 1.0, |canvas| {
+            let dpi_shot = if is_expanded { 1.0 } else { 2.0 };
+            let _ = gfx.render_offscreen_png(&out_path, canvas_w, canvas_h, dpi_shot, |canvas| {
                 draw_offscreen_state(canvas, &state, &rt, geom, classic, is_expanded, compact_kind, canvas_w, canvas_h);
             });
         }
@@ -628,7 +660,17 @@ fn main() {
 
     let initial_compact = compute_compact_kind(&state, &rt);
     let initial_expanded = compute_expanded_kind(&state, &rt);
-    let sm = NotchStateMachine::new(false, initial_compact, initial_expanded, init_size_scale);
+    let mut sm = NotchStateMachine::new(false, initial_compact, initial_expanded, init_size_scale);
+    if initial_compact == CompactKind::Idle {
+        sm.set_compact_kind(
+            CompactKind::Idle,
+            Some(notch::geometry::compact_idle_geom(
+                &state.settings.idle_notch_view,
+                state.settings.show_date_time,
+            )),
+        );
+        let _ = sm.snap_to_targets();
+    }
 
     comp.apply_backdrop_style(state.settings.frosted_glass, state.settings.glass_tint, &state.settings.theme_style);
     comp.set_equalizer_playing(rt.is_playing, initial_compact == CompactKind::Media);
@@ -643,6 +685,7 @@ fn main() {
     });
 
     let ics_url_init = state.settings.calendar_ics_url.clone();
+    let ihsg_init_enabled = state.settings.wants_live_ihsg();
     let notif_init_enabled = state.settings.show_notifications
         || state.settings.enabled_pages.iter().any(|p| p.eq_ignore_ascii_case("Today"));
     let (bat_pct_init, ac_init, _) = services::get_battery_status();
@@ -731,6 +774,9 @@ fn main() {
         SetTimer(hwnd, TIMER_IDLE_TRIM, 15000, None);
     }
     trigger_smtc_poll(hwnd);
+    if ihsg_init_enabled {
+        services::refresh_ihsg_bg(Some(hwnd.0 as isize), WM_IHSG_UPDATED);
+    }
     if !ics_url_init.is_empty() {
         trigger_ics_sync(hwnd, ics_url_init);
     }
@@ -1072,14 +1118,19 @@ fn compact_lyrics_geom_for_rt(rt: &NotchRuntime) -> Option<NotchGeom> {
 
 fn sync_compact_kind_animated(ctx: &mut AppCtx) {
     let ck = compute_compact_kind(&ctx.state, &ctx.rt);
-    let lg = if ck == CompactKind::Lyrics {
-        compact_lyrics_geom_for_rt(&ctx.rt)
-    } else {
-        None
+    let override_geom = match ck {
+        CompactKind::Lyrics => compact_lyrics_geom_for_rt(&ctx.rt),
+        CompactKind::Idle => Some(notch::geometry::compact_idle_geom(
+            &ctx.state.settings.idle_notch_view,
+            ctx.state.settings.show_date_time,
+        )),
+        _ => None,
     };
     let prev = ctx.sm.compact_kind;
-    ctx.sm.set_compact_kind(ck, lg);
-    if !ctx.sm.is_expanded() && (prev != ck || ck == CompactKind::Lyrics) {
+    let prev_geom = ctx.sm.current_compact_geom();
+    ctx.sm.set_compact_kind(ck, override_geom);
+    let next_geom = ctx.sm.current_compact_geom();
+    if !ctx.sm.is_expanded() && (prev != ck || ck == CompactKind::Lyrics || (prev_geom.w - next_geom.w).abs() > 0.5) {
         start_animation(ctx);
     }
 }
@@ -3044,6 +3095,9 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                     if let Ok(mut b) = cell.try_borrow_mut() {
                         if let Some(ref mut ctx) = *b {
                             check_water_and_prayer_reminders(ctx);
+                            if ctx.state.settings.wants_live_ihsg() {
+                                services::refresh_ihsg_bg(Some(ctx.hwnd.0 as isize), WM_IHSG_UPDATED);
+                            }
                             ctx.compact_dirty = true;
                             ctx.page_dirty = true;
                             sync_dirty_surfaces(ctx);
@@ -4516,6 +4570,17 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
             }
             return LRESULT(0);
         }
+        WM_IHSG_UPDATED => {
+            APP.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(ref mut ctx) = *b {
+                        ctx.compact_dirty = true;
+                        sync_dirty_surfaces(ctx);
+                    }
+                }
+            });
+            return LRESULT(0);
+        }
         WM_TRAY => {
             let ev = (lparam.0 & 0xFFFF) as u32;
             if ev == WM_LBUTTONUP {
@@ -4975,6 +5040,9 @@ fn run_settings_action(ctx: &mut AppCtx, action: SettingsAction) -> PostSettings
                 }
                 if matches!(other, SettingsAction::SelectPrayerCity(_)) {
                     services::refresh_weather_bg(ctx.state.settings.prayer_lat, ctx.state.settings.prayer_lon);
+                }
+                if matches!(other, SettingsAction::SetIdleNotchView(_)) && ctx.state.settings.wants_live_ihsg() {
+                    services::refresh_ihsg_bg(Some(ctx.hwnd.0 as isize), WM_IHSG_UPDATED);
                 }
                 if matches!(other, SettingsAction::SetNotesProvider(_)) {
                     let prov = services::detect_microsoft_notes_provider(&ctx.state.settings.notes_provider);

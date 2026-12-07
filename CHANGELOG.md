@@ -2,6 +2,13 @@
 
 All notable changes to **Intip** are documented in this file.
 
+## [1.4.1] - 2026-12-07
+
+### Added
+- **Live IHSG (`^JKSE`) Closed Notch Option** ([`app/src/services/market.rs`](app/src/services/market.rs), [`app/src/settings_ui.rs`](app/src/settings_ui.rs), [`app/src/render.rs`](app/src/render.rs)):
+  - Added **Default view** (`Clock` | `IHSG` | `Both`) under **Settings → General → Notch** (`idle_notch_view`).
+  - Polls Yahoo Finance v8 (`^JKSE`) in the background via WinHTTP on startup, setting switch, and 1-minute ticks, morphing the closed pill width smoothly (`160×34` ↔ `210×34` ↔ `264×34`).
+
 ## [1.4.0] - 2026-12-06
 
 ### Highlights

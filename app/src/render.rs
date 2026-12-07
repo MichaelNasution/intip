@@ -294,7 +294,40 @@ pub fn draw_compact_surface(
         );
     }
 
-    if s.show_date_time {
+    if compact_kind == CompactKind::Idle && s.wants_live_ihsg() {
+        let ihsg = services::cached_ihsg();
+        let cy = y0 + pill_h * 0.5;
+        let (price_txt, pct_txt, accent_col) = if ihsg.loaded {
+            (
+                services::format_ihsg_price(ihsg.price),
+                services::format_ihsg_pct(ihsg.change_pct),
+                if ihsg.change >= 0.0 {
+                    ThemeTokens::accent_green()
+                } else {
+                    ThemeTokens::accent_rose()
+                },
+            )
+        } else if ihsg.failed {
+            ("--".into(), "Offline".into(), ThemeTokens::text_muted())
+        } else {
+            ("...".into(), String::new(), ThemeTokens::text_muted())
+        };
+
+        if s.idle_notch_view == "Both" && s.show_date_time {
+            canvas.fill_circle(x0 + 56.0, cy, 2.6, accent_col);
+            canvas.draw_text("IHSG", x0 + 63.0, y0, 28.0, pill_h, ThemeTokens::FONT_XS, FontWeight::SemiBold, TextAlign::Left, false, ThemeTokens::text_muted());
+            canvas.draw_text(&price_txt, x0 + 93.0, y0, 44.0, pill_h, ThemeTokens::FONT_SM, FontWeight::Bold, TextAlign::Left, false, rgba(248, 250, 252, 1.0));
+            canvas.draw_text(&pct_txt, x0 + 138.0, y0, 52.0, pill_h, ThemeTokens::FONT_XS, FontWeight::SemiBold, TextAlign::Left, false, accent_col);
+            canvas.fill_circle(x0 + 199.0, cy, 1.4, rgba(255, 255, 255, 0.25));
+            let clock = LocalDateTime::now().format_hhmm();
+            canvas.draw_text(&clock, x0 + pill_w - 56.0, y0, 44.0, pill_h, ThemeTokens::FONT_SM + 0.5, FontWeight::Bold, TextAlign::Right, false, rgba(248, 250, 252, 1.0));
+        } else {
+            canvas.fill_circle(x0 + 57.0, cy, 2.6, accent_col);
+            canvas.draw_text("IHSG", x0 + 64.0, y0, 28.0, pill_h, ThemeTokens::FONT_XS, FontWeight::SemiBold, TextAlign::Left, false, ThemeTokens::text_muted());
+            canvas.draw_text(&price_txt, x0 + 94.0, y0, 44.0, pill_h, ThemeTokens::FONT_SM, FontWeight::Bold, TextAlign::Left, false, rgba(248, 250, 252, 1.0));
+            canvas.draw_text(&pct_txt, x0 + 140.0, y0, 56.0, pill_h, ThemeTokens::FONT_XS, FontWeight::SemiBold, TextAlign::Right, false, accent_col);
+        }
+    } else if s.show_date_time {
         let clock = LocalDateTime::now().format_hhmm();
         if compact_kind == CompactKind::Media {
             canvas.draw_text(
@@ -1020,5 +1053,35 @@ mod tests {
             })
             .expect("ocr popup hits");
         assert!(ocr_hits.iter().any(|h| matches!(h.action, NotchAction::PopupAskWithText(_))));
+    }
+
+    #[test]
+    fn compact_idle_ihsg_and_both_modes_render_cleanly() {
+        unsafe {
+            let _ = windows::Win32::System::WinRT::RoInitialize(
+                windows::Win32::System::WinRT::RO_INIT_SINGLETHREADED,
+            );
+        }
+        services::market::set_cached_ihsg_for_test(services::IhsgSnapshot {
+            price: 7285.42,
+            prev_close: 7210.0,
+            change: 75.42,
+            change_pct: 1.046,
+            updated_hhmm: "10:15".into(),
+            loaded: true,
+            failed: false,
+        });
+        let gfx = GfxDevice::new().expect("GfxDevice");
+        let mut st = AppState::default();
+        let rt = NotchRuntime::new(&st, false);
+
+        for mode in ["IHSG", "Both"] {
+            st.settings.idle_notch_view = mode.into();
+            let g = crate::notch::geometry::compact_idle_geom(&st.settings.idle_notch_view, st.settings.show_date_time);
+            gfx.eval_canvas(COMPACT_SURF_W, COMPACT_SURF_H, |c| {
+                draw_compact_surface(c, &st, &rt, CompactKind::Idle, g.w, g.h)
+            })
+            .expect("draw compact IHSG idle pill");
+        }
     }
 }

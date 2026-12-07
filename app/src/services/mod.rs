@@ -7,6 +7,7 @@ pub mod fx;
 pub mod geo_tz;
 pub mod ical;
 pub mod lyrics;
+pub mod market;
 pub mod media;
 pub mod notes;
 pub mod ocr;
@@ -28,6 +29,10 @@ pub use world_clock::{world_clock_city_time, WORLD_CLOCK_CITIES};
 pub use ical::{load_ics_events_bg, parse_ics_events};
 pub use lyrics::{
     active_lyric_index, cached_lyrics, fetch_lyrics_lrclib_bg, parse_lrc, LyricsState,
+};
+pub use market::{
+    cached_ihsg, fetch_ihsg_sync, format_ihsg_pct, format_ihsg_price, refresh_ihsg_bg,
+    seed_ihsg_fallback_if_unloaded, IhsgSnapshot,
 };
 pub use notes::{
     delete_note_bg, detect_microsoft_notes_provider, make_local_note_id, merge_synced_notes,

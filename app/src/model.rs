@@ -89,6 +89,7 @@ pub struct AppSettings {
     pub minimal_notch: bool,
     pub mascot_type: String,              // None, Orb, Cat, Ghost
     pub show_date_time: bool,
+    pub idle_notch_view: String,          // Clock, IHSG, Both
     pub status_ring_mode: String,         // Water, Tasks, Battery, None
     pub reminder_sounds: bool,
     pub auto_hide_fullscreen: bool,
@@ -190,6 +191,7 @@ impl Default for AppSettings {
             minimal_notch: false,
             mascot_type: "Classic".into(),
             show_date_time: true,
+            idle_notch_view: "Clock".into(),
             status_ring_mode: "Battery".into(),
             reminder_sounds: true,
             auto_hide_fullscreen: true,
@@ -263,6 +265,10 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    pub fn wants_live_ihsg(&self) -> bool {
+        matches!(self.idle_notch_view.as_str(), "IHSG" | "Both")
+    }
+
     pub fn scale_multiplier_for_monitor(&self, mon_w_px: i32, dpi_scale: f32) -> f32 {
         match self.size_scale.as_str() {
             "Auto" => {
@@ -316,6 +322,7 @@ impl AppSettings {
             ("minimal_notch".into(), JsonValue::Bool(self.minimal_notch)),
             ("mascot_type".into(), JsonValue::Str(self.mascot_type.clone())),
             ("show_date_time".into(), JsonValue::Bool(self.show_date_time)),
+            ("idle_notch_view".into(), JsonValue::Str(self.idle_notch_view.clone())),
             ("status_ring_mode".into(), JsonValue::Str(self.status_ring_mode.clone())),
             ("reminder_sounds".into(), JsonValue::Bool(self.reminder_sounds)),
             ("auto_hide_fullscreen".into(), JsonValue::Bool(self.auto_hide_fullscreen)),
@@ -396,6 +403,12 @@ impl AppSettings {
         if let Some(v) = j.get("minimal_notch").and_then(|x| x.as_bool()) { s.minimal_notch = v; }
         if let Some(v) = j.get("mascot_type").and_then(|x| x.as_str()) { s.mascot_type = v.into(); }
         if let Some(v) = j.get("show_date_time").and_then(|x| x.as_bool()) { s.show_date_time = v; }
+        if let Some(v) = j.get("idle_notch_view").and_then(|x| x.as_str()) {
+            s.idle_notch_view = match v {
+                "IHSG" | "Both" | "Clock" => v.into(),
+                _ => "Clock".into(),
+            };
+        }
         if let Some(v) = j.get("status_ring_mode").and_then(|x| x.as_str()) { s.status_ring_mode = v.into(); }
         if let Some(v) = j.get("reminder_sounds").and_then(|x| x.as_bool()) { s.reminder_sounds = v; }
         if let Some(v) = j.get("auto_hide_fullscreen").and_then(|x| x.as_bool()) { s.auto_hide_fullscreen = v; }
@@ -887,6 +900,10 @@ mod tests {
     fn auto_scale_and_settings_round_trip() {
         let mut st = AppState::default();
         assert_eq!(st.settings.size_scale, "Auto");
+        assert_eq!(st.settings.idle_notch_view, "Clock");
+        assert!(!st.settings.wants_live_ihsg());
+        st.settings.idle_notch_view = "IHSG".into();
+        assert!(st.settings.wants_live_ihsg());
         assert_eq!(st.settings.scale_multiplier_for_monitor(1920, 1.0), 1.15);
         assert_eq!(st.settings.scale_multiplier_for_monitor(1366, 1.0), 1.0);
         st.settings.lyrics_inline_enabled = true;
@@ -900,6 +917,7 @@ mod tests {
         });
 
         let parsed = AppState::from_json(&st.to_json());
+        assert_eq!(parsed.settings.idle_notch_view, "IHSG");
         assert!(parsed.settings.lyrics_inline_enabled);
         // Secret key must never be serialized in plaintext inside JSON.
         assert_eq!(parsed.settings.gemini_api_key, "");

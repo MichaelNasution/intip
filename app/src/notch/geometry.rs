@@ -140,6 +140,30 @@ pub fn compact_lyrics_geom(text_width_dip: f32) -> NotchGeom {
     }
 }
 
+pub fn compact_idle_geom(idle_view: &str, show_date_time: bool) -> NotchGeom {
+    match idle_view {
+        "IHSG" => NotchGeom {
+            w: 210.0,
+            h: mechanics::CLOSED_PILL_H,
+            radius: mechanics::COMPACT_RADIUS,
+            ear: 16.0,
+        },
+        "Both" if show_date_time => NotchGeom {
+            w: 264.0,
+            h: mechanics::CLOSED_PILL_H,
+            radius: mechanics::COMPACT_RADIUS,
+            ear: 16.0,
+        },
+        "Both" => NotchGeom {
+            w: 210.0,
+            h: mechanics::CLOSED_PILL_H,
+            radius: mechanics::COMPACT_RADIUS,
+            ear: 16.0,
+        },
+        _ => GEOM_CLOSED,
+    }
+}
+
 pub fn expanded_calendar_geom(weeks: u8) -> NotchGeom {
     let wks = weeks.clamp(4, 6) as f32;
     let cal_h = ((wks - 1.0) * 17.0 + 99.0).max(140.0) + 32.0;
@@ -200,5 +224,13 @@ mod tests {
         let s150 = GEOM_EXPANDED_LYRICS.scaled(1.50);
         assert_eq!(s150.w, 780.0);
         assert_eq!(s150.h, 258.0);
+    }
+
+    #[test]
+    fn compact_idle_geom_sizes_for_clock_ihsg_and_both() {
+        assert_eq!(compact_idle_geom("Clock", true), GEOM_CLOSED);
+        assert_eq!(compact_idle_geom("IHSG", true).w, 210.0);
+        assert_eq!(compact_idle_geom("Both", true).w, 264.0);
+        assert_eq!(compact_idle_geom("Both", false).w, 210.0);
     }
 }

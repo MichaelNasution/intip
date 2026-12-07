@@ -1,6 +1,6 @@
 [package]
 name = "intip"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2021"
 description = "Intip - Native Rust GPU-rendered living notch for Windows 11 (Windows.UI.Composition + Direct2D + DirectWrite, zero external crates besides windows)"
 
