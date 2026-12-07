@@ -91,7 +91,7 @@ impl NotchStateMachine {
 
     pub fn current_compact_geom(&self) -> NotchGeom {
         if let Some(ov) = self.compact_override_geom {
-            if self.compact_kind == CompactKind::Lyrics {
+            if matches!(self.compact_kind, CompactKind::Lyrics | CompactKind::Idle) {
                 return ov;
             }
         }
@@ -163,10 +163,10 @@ impl NotchStateMachine {
         }
     }
 
-    pub fn set_compact_kind(&mut self, kind: CompactKind, lyrics_geom: Option<NotchGeom>) {
+    pub fn set_compact_kind(&mut self, kind: CompactKind, override_geom: Option<NotchGeom>) {
         self.compact_kind = kind;
-        self.compact_override_geom = if kind == CompactKind::Lyrics {
-            lyrics_geom
+        self.compact_override_geom = if matches!(kind, CompactKind::Lyrics | CompactKind::Idle) {
+            override_geom
         } else {
             None
         };

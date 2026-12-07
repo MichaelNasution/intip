@@ -30,6 +30,7 @@ pub enum SettingsAction {
     SetSize(String),
     ToggleMinimal,
     ToggleDateTime,
+    SetIdleNotchView(String),
     ToggleAutoHideFs,
     ToggleReminderSounds,
     ToggleStartWithWindows,
@@ -344,20 +345,20 @@ fn draw_tab_content(
     match tab {
         0 => {
             y = draw_group_label(canvas, x, y, "Startup");
-            y = draw_group_bg(canvas, x, y, w, &[40.0], |ry, _| {
-                draw_toggle_inner(canvas, x, ry, w, 40.0, "Start with Windows", "", s.start_with_windows, SettingsAction::ToggleStartWithWindows, hits);
+            y = draw_group_bg(canvas, x, y, w, &[38.0], |ry, _| {
+                draw_toggle_inner(canvas, x, ry, w, 38.0, "Start with Windows", "", s.start_with_windows, SettingsAction::ToggleStartWithWindows, hits);
             });
-            y += 10.0;
+            y += 8.0;
 
             y = draw_group_label(canvas, x, y, "Notch");
-            y = draw_group_bg(canvas, x, y, w, &[84.0, 48.0, 48.0, 48.0], |ry, idx| match idx {
+            y = draw_group_bg(canvas, x, y, w, &[78.0, 42.0, 42.0, 42.0, 48.0], |ry, idx| match idx {
                 0 => {
-                    canvas.draw_text("Size", x + 14.0, ry + 10.0, w - 28.0, 18.0, ThemeTokens::FONT_SM + 0.5, FontWeight::SemiBold, TextAlign::Left, false, ThemeTokens::text_primary());
-                    canvas.draw_text("Applies live without restarting", x + 14.0, ry + 28.0, w - 28.0, 15.0, ThemeTokens::FONT_XS, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_muted());
+                    canvas.draw_text("Size", x + 14.0, ry + 8.0, w - 28.0, 18.0, ThemeTokens::FONT_SM + 0.5, FontWeight::SemiBold, TextAlign::Left, false, ThemeTokens::text_primary());
+                    canvas.draw_text("Applies live without restarting", x + 14.0, ry + 25.0, w - 28.0, 15.0, ThemeTokens::FONT_XS, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_muted());
                     draw_segmented_track(
                         canvas,
                         x + 14.0,
-                        ry + 52.0,
+                        ry + 46.0,
                         w - 28.0,
                         22.0,
                         &[("Auto", "Auto"), ("100%", "100%"), ("115%", "115%"), ("130%", "130%"), ("150%", "150%")],
@@ -366,21 +367,36 @@ fn draw_tab_content(
                         hits,
                     );
                 }
-                1 => draw_toggle_inner(canvas, x, ry, w, 48.0, "Minimal notch", "A smaller pill when nothing is playing", s.minimal_notch, SettingsAction::ToggleMinimal, hits),
-                2 => draw_toggle_inner(canvas, x, ry, w, 48.0, "Intip mascot", "A little friend that lives in the notch", s.mascot_type != "None", SettingsAction::ToggleMascot, hits),
-                _ => draw_toggle_inner(canvas, x, ry, w, 48.0, "Date & time", "The clock and date beside the status ring", s.show_date_time, SettingsAction::ToggleDateTime, hits),
+                1 => draw_toggle_inner(canvas, x, ry, w, 42.0, "Minimal notch", "A smaller pill when nothing is playing", s.minimal_notch, SettingsAction::ToggleMinimal, hits),
+                2 => draw_toggle_inner(canvas, x, ry, w, 42.0, "Intip mascot", "A little friend that lives in the notch", s.mascot_type != "None", SettingsAction::ToggleMascot, hits),
+                3 => draw_toggle_inner(canvas, x, ry, w, 42.0, "Date & time", "The clock and date beside the status ring", s.show_date_time, SettingsAction::ToggleDateTime, hits),
+                _ => {
+                    canvas.draw_text("Default view", x + 14.0, ry + 7.0, w - 204.0, 18.0, ThemeTokens::FONT_BASE, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_primary());
+                    canvas.draw_text("Closed notch: Clock or live IHSG", x + 14.0, ry + 25.0, w - 204.0, 15.0, ThemeTokens::FONT_XS, FontWeight::Normal, TextAlign::Left, false, ThemeTokens::text_muted());
+                    draw_segmented_track(
+                        canvas,
+                        x + w - 184.0,
+                        ry + 11.0,
+                        170.0,
+                        26.0,
+                        &[("Clock", "Clock"), ("IHSG", "IHSG"), ("Both", "Both")],
+                        &s.idle_notch_view,
+                        |tag| SettingsAction::SetIdleNotchView(tag.into()),
+                        hits,
+                    );
+                }
             });
-            y += 10.0;
+            y += 8.0;
 
             y = draw_group_label(canvas, x, y, "Sounds");
-            y = draw_group_bg(canvas, x, y, w, &[48.0], |ry, _| {
-                draw_toggle_inner(canvas, x, ry, w, 48.0, "Reminder sounds", "Chimes for Pomodoro, To-do and Water", s.reminder_sounds, SettingsAction::ToggleReminderSounds, hits);
+            y = draw_group_bg(canvas, x, y, w, &[44.0], |ry, _| {
+                draw_toggle_inner(canvas, x, ry, w, 44.0, "Reminder sounds", "Chimes for Pomodoro, To-do and Water", s.reminder_sounds, SettingsAction::ToggleReminderSounds, hits);
             });
-            y += 10.0;
+            y += 8.0;
 
             y = draw_group_label(canvas, x, y, "Full screen");
-            y = draw_group_bg(canvas, x, y, w, &[48.0], |ry, _| {
-                draw_toggle_inner(canvas, x, ry, w, 48.0, "Hide in full screen", "Games, videos and slides that fill the screen", s.auto_hide_fullscreen, SettingsAction::ToggleAutoHideFs, hits);
+            y = draw_group_bg(canvas, x, y, w, &[44.0], |ry, _| {
+                draw_toggle_inner(canvas, x, ry, w, 44.0, "Hide in full screen", "Games, videos and slides that fill the screen", s.auto_hide_fullscreen, SettingsAction::ToggleAutoHideFs, hits);
             });
             y
         }
@@ -939,7 +955,7 @@ fn draw_tab_content(
             canvas.fill_rounded_rect(center_x - 21.0, y + 25.0, 42.0, 38.0, 12.0, rgba(16, 18, 26, 1.0));
             draw_mascot(canvas, "Classic", center_x, y + 46.0, -100.0, -100.0, false, 1000);
             canvas.draw_text("Intip", x, y + 84.0, w, 24.0, 19.0, FontWeight::Bold, TextAlign::Center, false, ThemeTokens::text_primary());
-            canvas.draw_text("Version 1.4.0", x, y + 109.0, w, 16.0, ThemeTokens::FONT_XS + 0.5, FontWeight::Normal, TextAlign::Center, false, ThemeTokens::text_muted());
+            canvas.draw_text("Version 1.4.1", x, y + 109.0, w, 16.0, ThemeTokens::FONT_XS + 0.5, FontWeight::Normal, TextAlign::Center, false, ThemeTokens::text_muted());
             canvas.draw_text("A living notch for Windows (100% Free & Open Source)", x, y + 126.0, w, 16.0, ThemeTokens::FONT_XS + 0.5, FontWeight::Normal, TextAlign::Center, false, ThemeTokens::text_secondary());
             y += 156.0;
 
@@ -965,6 +981,12 @@ pub fn apply_settings_action(state: &mut AppState, action: &SettingsAction) -> b
         SettingsAction::SetSize(v) => s.size_scale = v.clone(),
         SettingsAction::ToggleMinimal => s.minimal_notch = !s.minimal_notch,
         SettingsAction::ToggleDateTime => s.show_date_time = !s.show_date_time,
+        SettingsAction::SetIdleNotchView(v) => {
+            s.idle_notch_view = match v.as_str() {
+                "IHSG" | "Both" | "Clock" => v.clone(),
+                _ => "Clock".into(),
+            };
+        }
         SettingsAction::ToggleAutoHideFs => s.auto_hide_fullscreen = !s.auto_hide_fullscreen,
         SettingsAction::ToggleReminderSounds => s.reminder_sounds = !s.reminder_sounds,
         SettingsAction::ToggleStartWithWindows => {
@@ -1480,5 +1502,24 @@ mod tests {
         assert_eq!(st.settings.prayer_shifts[0], 2);
         apply_settings_action(&mut st, &SettingsAction::AdjPrayerShift(0, -100));
         assert_eq!(st.settings.prayer_shifts[0], -30);
+    }
+
+    #[test]
+    fn general_tab_idle_view_switches_clock_ihsg_both() {
+        let mut st = AppState::default();
+        assert_eq!(st.settings.idle_notch_view, "Clock");
+        assert!(apply_settings_action(&mut st, &SettingsAction::SetIdleNotchView("IHSG".into())));
+        assert_eq!(st.settings.idle_notch_view, "IHSG");
+        assert!(st.settings.wants_live_ihsg());
+        assert!(apply_settings_action(&mut st, &SettingsAction::SetIdleNotchView("Both".into())));
+        assert_eq!(st.settings.idle_notch_view, "Both");
+        assert!(st.settings.wants_live_ihsg());
+
+        let hits = render_tab_hits(&st, 0);
+        let view_hits: Vec<_> = hits
+            .iter()
+            .filter(|h| matches!(h.action, SettingsAction::SetIdleNotchView(_)))
+            .collect();
+        assert_eq!(view_hits.len(), 3, "Clock/IHSG/Both options must render in General tab");
     }
 }
