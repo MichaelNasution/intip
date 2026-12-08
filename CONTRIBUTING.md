@@ -1,27 +1,26 @@
 # Contributing to Intip
 
-Thank you for helping improve **Intip**! This project is 100% free and open source under the MIT License. Contributions are accepted via Pull Requests to `main`.
+Small fixes, documentation edits and bug reports are welcome. For a bug, [open an issue](https://github.com/MichaelNasution/intip/issues) with the steps, expected result and actual result. For a display issue, include your Windows version, monitor scale and a screenshot without personal information.
 
-## Workflow
+## Make a change
 
-1. **Fork** the repository and clone your fork:
+1. Fork the repository on GitHub. Clone **your fork** and create a branch:
    ```powershell
-   git clone https://github.com/<your-username>/intip.git
+   git clone https://github.com/YOUR-USERNAME/intip.git
    cd intip
-   git checkout -b feat/your-feature-or-fix
+   git switch -c fix/short-description
    ```
-2. **Test and build** inside `app/` (uses Rust stable and zero external crates beyond `windows = "0.58"`):
+2. Edit the relevant files. For a docs-only change, check the links and preview the Markdown; no Rust build is needed.
+3. For app changes, use Windows x64, [stable Rust](https://rustup.rs/) and the Visual Studio C++ build tools with a Windows SDK for the MSVC toolchain. From the repository root:
    ```powershell
    cd app
-   cargo test
-   cargo build --release
+   cargo test --locked
+   cargo run --release --locked
    ```
-3. **Verify UI changes** cleanly: ensure `cargo test` passes with zero warnings and check affected screens with `--screenshot`.
-4. **Open a Pull Request** describing what changed and why.
+4. For a UI change, attach a screenshot showing the result. For example, from `app/`, render the built-in To-do/Notes demo instead of sharing real notes:
+   ```powershell
+   cargo run --release --locked -- --screenshot "$env:TEMP\intip-notes.png" --state todo-notes
+   ```
+5. Push your branch to your fork and open a pull request against `main`. Describe what changed, how you checked it and anything you couldn’t test.
 
-## Reporting Bugs
-
-Please open a GitHub Issue including:
-- Windows version (Windows 10 / 11) and display DPI/refresh rate setup
-- Steps to reproduce
-- Screenshots or recordings if visual/animation related
+See the [repository map and engineering docs](docs/README.md) for component ownership and UI review guidance.

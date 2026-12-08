@@ -91,7 +91,7 @@ pub fn draw(
 
     let mid_y = art_y + 74.0;
     if rt.show_volume_popover && !show_lyrics {
-        let mute_hov = hit_hover(rt, lx, mid_y - 2.0, 22.0, 20.0);
+        let mute_hov = hit_hover(rt, lx, mid_y - 3.0, 22.0, 22.0);
         canvas.draw_fluent_icon(
             if rt.muted || rt.volume_pct == 0 { icons::MUTE } else { icons::VOLUME },
             lx,
@@ -314,42 +314,44 @@ pub fn draw(
                 let next_txt = rt.lyrics.get(cur + 1).map(|l| l.text.as_str()).unwrap_or("");
                 let slide_dy = rt.lyric_scroll_offset * 22.0;
                 let active_alpha = (1.0 - rt.lyric_scroll_offset.abs() * 0.28).clamp(0.70, 1.0);
-                canvas.draw_text(
-                    prev_txt,
-                    rx,
-                    mid - 42.0 + slide_dy,
-                    rw,
-                    22.0,
-                    ThemeTokens::FONT_SM,
-                    FontWeight::Normal,
-                    TextAlign::Left,
-                    false,
-                    rgba(226, 232, 240, 0.36 * active_alpha),
-                );
-                canvas.draw_text(
-                    cur_txt,
-                    rx,
-                    mid - 16.0 + slide_dy,
-                    rw,
-                    40.0,
-                    ThemeTokens::FONT_BASE + 1.0,
-                    FontWeight::Bold,
-                    TextAlign::Left,
-                    true,
-                    rgba(255, 255, 255, active_alpha),
-                );
-                canvas.draw_text(
-                    next_txt,
-                    rx,
-                    mid + 26.0 + slide_dy,
-                    rw,
-                    36.0,
-                    ThemeTokens::FONT_SM,
-                    FontWeight::Normal,
-                    TextAlign::Left,
-                    true,
-                    rgba(226, 232, 240, 0.50 * active_alpha),
-                );
+                canvas.with_no_snap_text(rt.lyric_scroll_offset.abs() > 0.005, || {
+                    canvas.draw_text(
+                        prev_txt,
+                        rx,
+                        mid - 42.0 + slide_dy,
+                        rw,
+                        22.0,
+                        ThemeTokens::FONT_SM,
+                        FontWeight::Normal,
+                        TextAlign::Left,
+                        false,
+                        rgba(226, 232, 240, 0.36 * active_alpha),
+                    );
+                    canvas.draw_text(
+                        cur_txt,
+                        rx,
+                        mid - 16.0 + slide_dy,
+                        rw,
+                        40.0,
+                        ThemeTokens::FONT_BASE + 1.0,
+                        FontWeight::Bold,
+                        TextAlign::Left,
+                        true,
+                        rgba(255, 255, 255, active_alpha),
+                    );
+                    canvas.draw_text(
+                        next_txt,
+                        rx,
+                        mid + 26.0 + slide_dy,
+                        rw,
+                        36.0,
+                        ThemeTokens::FONT_SM,
+                        FontWeight::Normal,
+                        TextAlign::Left,
+                        true,
+                        rgba(226, 232, 240, 0.50 * active_alpha),
+                    );
+                });
                 hits.push(HitRegion {
                     x: rx,
                     y: y + 4.0,

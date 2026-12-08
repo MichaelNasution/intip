@@ -1,89 +1,35 @@
 # Intip
 
-A fast, 100% free and open-source living notch for **Windows 10 and Windows 11**, written in native Rust using `Windows.UI.Composition`, Direct2D, DirectWrite, and WinRT — with **zero external crates** beyond `windows = "0.58"` / `windows-core = "0.58"` and **zero premium locks or license keys**.
+A small notch at the top of your Windows desktop. Leave it closed to see the time, hover to control your music, or scroll to a shelf where you can drop a file for later.
 
-![Intip Preview](docs/preview.png)
+[Download for Windows x64](https://github.com/MichaelNasution/intip/releases/latest/download/Intip-win-x64.exe) · [Release notes](CHANGELOG.md) · [Contribute](CONTRIBUTING.md)
 
-## Features (All Unlocked & Free)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/music.png">
+  <img src="docs/media/tour.gif" width="560" alt="Intip tour: a compact clock, an expanded music player with lyrics, then a file shelf with a drop target.">
+</picture>
 
-Every notch page, customization style, widget, and assistant mode is free out of the box and can be reordered or toggled in **Settings -> Pages**:
+Still screenshots: [Clock](docs/media/clock.png) · [Music & lyrics](docs/media/music.png) · [File Shelf](docs/media/shelf.png)
 
-- **Music & Live Lyrics**: WinRT SMTC playback controls (`Prev`, `Play/Pause`, `Next`), interactive seek scrubber, album-art ambient glow, equalizer bars, inline system volume slider/mute, and real-time LRCLIB synced lyrics with smooth spring line transitions and adaptive compact pill sizing.
-- **Ask Intip (`Ask | Summarize | Translate`)**:
-  - **Ask**: instant offline math, unit conversions, and live FX currency evaluations, plus multi-turn AI chat via your own free Gemini API key (encrypted locally with Windows DPAPI).
-  - **Summarize**: 100% free instant extractive bullet summarization (plus optional Gemini enhancement) with one-click Clipboard Paste.
-  - **Translate**: 27-language side-by-side translator with auto-detect, undo/redo, and MyMemory / Gemini support.
-- **Widgets (9 Included, Dual Slots)**: `Weather` (MET Norway temperature + next-6h forecast), `Focus today` (7-day sparkline), `Next prayer`, `World clock` (19 cities), `Moon` phase, `Countdown`, `Battery`, `Water`, and `This week`.
-- **Today & iCal Calendar**: daily greeting, schedule summary, live Windows notifications (`UserNotificationListener`), Week/Month calendar views, and `.ics` calendar sync (including recurring events).
-- **Prayer Times**: offline solar calculation across 15 methods and 84 cities (plus auto-location via WinRT `Geolocator`), custom minute shifts, exact/10-min-early alerts, and optional media pause.
-- **Pomodoro Focus Timer**: configurable Focus / Short / Long intervals, 4-round session cycle strip, chime alerts (`PlaySoundW`), and daily focus tracking.
-- **Water Tracker**: animated water bottle fill, configurable sip/bottle sizes, active hours window, and snoozeable popup cards.
-- **To-Do List, Calendar & Microsoft Notes Split View**: quick task entry (`Title`, optional `HH:MM-HH:MM` time, `Daily` recurrence), pagination, 4–6 week calendar drawer, and a 4D spring-morphed Split To-Do + Notes workspace (`396×172` ↔ `644×252` DIP) integrated with **Microsoft OneNote** (COM `OneNote.Application`) and **Microsoft Sticky Notes** (`plum.sqlite` via `winsqlite3.dll`), featuring colored note cards, pin/copy/promote-to-task actions, inline editing (`Tab`, `Ctrl+S`, `Ctrl+V`, `Esc`), and one-click deep linking to the native Microsoft Notes app.
-- **File Shelf & Clipboard**: native OLE drag-and-drop intake & drag-out to Explorer/apps, plus persistent pinned/recent clipboard history.
-- **Global Shortcuts & HUDs**:
-  - `Ctrl + Alt + Space`: open Ask Intip overlay
-  - `Ctrl + Alt + T`: Smart OCR screen snip (native WinRT `OcrEngine`)
-  - Non-intrusive Volume, Brightness, Caps Lock, Input Language HUDs and interactive toast popups.
-- **Styles & Display Control**: `Classic` (concave top ears) & `Floating` styles, 4 themes (`Obsidian`, `Frosted Glass` via `HostBackdropBrush`, `Midnight`, `Warm Slate`), scales (`Auto`, `100%`, `115%`, `130%`, `150%`), minimal pill mode, living status ring & companion mascot, fullscreen auto-hide, multi-monitor picker with unplug fallback, mixed-DPI alignment, and automatic Windows reduced-motion support.
+## Install
 
-## Requirements
+1. On **Windows 10 or 11 (64-bit)**, download **Intip-win-x64.exe** from the [latest release](https://github.com/MichaelNasution/intip/releases/latest). Choose the executable under **Assets**, not the source ZIP.
+2. Move it to a folder where you want to keep it, then double-click it. There’s no installer and you don’t need Rust.
+3. Look at the top of your screen for the notch. To open **Settings** or **Exit**, right-click the Intip icon in the system tray (it may be under **Show hidden icons**).
 
-- **Windows 10 or Windows 11** (64-bit) — automatically selects `Segoe Fluent Icons` on Windows 11 with clean `Segoe MDL2 Assets` fallback on Windows 10.
-- To build from source: [Rust toolchain](https://rustup.rs/) (`stable` MSVC or GNU x86_64 target, edition 2021).
+## Try it in a minute
 
-## Running & Building from Source
+| To… | Do this |
+| --- | --- |
+| Control a song | Start playback in a supported media app. Hover over the notch to expand it, then use the Music controls. |
+| Keep a file handy | Drag a file from Explorer onto the notch. Drop it on **Shelf**; drag it out again when you need it. |
+| See tasks beside notes | Scroll over the expanded notch to **To-do** and open **Notes** for the split view. It works with Sticky Notes or OneNote when available. |
+| Change what you see | Open **Settings → Pages** to choose pages such as Calendar, Pomodoro or Water. |
 
-```powershell
-git clone https://github.com/MichaelNasution/intip.git
-cd intip\app
+**New in v1.4.1:** The closed notch can show the clock, Indonesia’s IHSG stock index, or both. Choose **Settings → General → Notch → Default view → Clock / IHSG / Both**. IHSG quotes need internet access and refresh about once a minute; they aren’t a real-time trading feed.
 
-# Run tests
-cargo test
+Intip is free and [MIT-licensed](LICENSE). You don’t need an account for the notch. Optional online integrations, such as Gemini chat, have their own key and usage requirements.
 
-# Run locally
-cargo run --release
+## Contribute
 
-# Open Settings directly
-cargo run --release -- --settings
-```
-
-The standalone executable is produced at `app\target\release\intip.exe` (zero runtime dependencies).
-
-### Useful CLI Flags
-
-- `--settings`: opens the Settings window on launch.
-- `--screenshot <out.png> --state <state> [--style classic|floating]`: renders deterministic offscreen PNG snapshots (`closed`, `minimal`, `media`, `lyrics`, `expanded`, `shelf`, `todo`, `todo-calendar`, `todo-notes`, `todo-notes-edit`, `pomodoro`, `water`, `widgets`, `today`, `prayer`, `ask`, `ask-summarize`, `ask-translate`, `popup-water`, `popup-ocr`, `settings-general`, `settings-widgets`, `settings-todo`, `settings-prayer`, `settings-ask`, `settings-about`).
-- `--perf-log <perf.csv>`: records spring animation timing metrics during live sessions.
-- `--record-demo <out.mp4> [--ffmpeg <path>]`: renders a 60 fps Direct2D showcase video of the live notch state machine and Settings UI.
-
-## Project Structure
-
-```text
-intip/
-├── app/
-│   ├── Cargo.toml            # Zero external crates beyond windows = "0.58"
-│   └── src/
-│       ├── main.rs           # Win32 window loop, timers, hotkeys, message handlers
-│       ├── model.rs          # AppState, geometry/spring constants, stdlib JSON persistence
-│       ├── anim/             # Critically damped 480 Hz substep springs
-│       ├── notch/            # State machine & concave-ear geometry
-│       ├── platform/         # Direct2D/D3D11/DirectWrite, Composition, FrameClock, OLE DnD
-│       ├── services/         # Media SMTC, LRCLIB, Microsoft Notes, OCR, Gemini/Translate/Summarize, Prayer, Weather, iCal, FX
-│       ├── settings_ui.rs    # Borderless 15-tab Settings window
-│       ├── demo_video.rs     # 60 fps GPU Direct2D showcase recorder
-│       └── ui/               # Theme tokens, vector icons, mascot, and 10 notch pages
-├── docs/                     # Design system, animation & interaction specs
-├── .github/workflows/        # ci.yml (Windows test+build) & release.yml (GitHub Release on tags)
-├── CHANGELOG.md              # Full categorized changelog across versions
-├── RELEASE_NOTES.md          # Release notes published on GitHub Releases
-├── CONTRIBUTING.md           # Contribution guide
-└── LICENSE                   # MIT License
-```
-
-## Contributing
-
-Contributions are welcome via Pull Requests! See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## License
-
-Released under the [MIT License](LICENSE).
+Found a bug? [Open an issue](https://github.com/MichaelNasution/intip/issues) with your Windows version and steps to reproduce it. For code or documentation changes, fork the repo and send a pull request to `main`. The [contribution guide](CONTRIBUTING.md) covers setup, tests and UI captures. The [documentation index](docs/README.md) shows where things live.

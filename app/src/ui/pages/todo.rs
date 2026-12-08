@@ -219,7 +219,7 @@ fn draw_side_by_side_calendar(
                 let is_today = iso == today_iso;
                 let cx0 = rx + col as f32 * cell_w;
                 let cy_pos = grid_y + row as f32 * cell_h;
-                let hov = hit_hover(rt, cx0 + 1.5, cy_pos + 1.0, cell_w - 3.0, cell_h - 2.0);
+                let hov = hit_hover(rt, cx0, cy_pos, cell_w, cell_h);
                 if is_sel {
                     canvas.fill_rounded_rect(cx0 + 3.0, cy_pos + 1.0, cell_w - 6.0, cell_h - 2.0, 6.0, ThemeTokens::accent_blue());
                 } else if is_today {
@@ -239,10 +239,10 @@ fn draw_side_by_side_calendar(
                     canvas.fill_circle(cx0 + cell_w * 0.5, cy_pos + cell_h - 2.5, 1.5, if is_sel { rgba(255, 255, 255, 0.95) } else { ThemeTokens::accent_blue() });
                 }
                 hits.push(HitRegion {
-                    x: cx0 + 1.5,
-                    y: cy_pos + 1.0,
-                    w: cell_w - 3.0,
-                    h: cell_h - 2.0,
+                    x: cx0,
+                    y: cy_pos,
+                    w: cell_w,
+                    h: cell_h,
                     action: NotchAction::TodoCalSelectDate(iso),
                 });
             }

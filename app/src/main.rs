@@ -20,7 +20,7 @@ use notch::geometry::{
     compact_lyrics_geom, expanded_geom, CompactKind, ExpandedKind, NotchGeom,
 };
 use notch::state::{NotchStateMachine, HOVER_CLOSE_DELAY_MS, HOVER_OPEN_DELAY_MS};
-use platform::compositor::{NotchCompositor, COMPACT_SURF_W, PAGE_SURF_W};
+use platform::compositor::{surface_origin_px, NotchCompositor, COMPACT_SURF_W, PAGE_SURF_W};
 use platform::frame_clock::FrameClock;
 use platform::gfx::{D2dCanvas, GfxDevice, WindowSwapSurface};
 use platform::hooks::KeyboardHookHandle;
@@ -1289,6 +1289,11 @@ fn expanded_hits_interactive(sm: &NotchStateMachine) -> bool {
         && !sm.scrub_active
 }
 
+fn hit_has_hover_visual(hits: &[HitRegion], idx: Option<usize>) -> bool {
+    idx.and_then(|i| hits.get(i))
+        .is_some_and(|h| !matches!(h.action, NotchAction::ToggleExpand))
+}
+
 fn should_trigger_hover_open(
     mouse_tracked: bool,
     is_expanded: bool,
@@ -1375,7 +1380,7 @@ fn update_settled_hit_region(ctx: &AppCtx) {
     let classic = ctx.state.settings.notch_style != "Floating";
     let g = ctx.sm.current_geom(ctx.size_scale);
     let (x, y, w, h, r, ear) = geom_window_rect_px(g, classic, ctx.dpi_scale, ctx.size_scale);
-    let strip = classic && !ctx.sm.is_expanded();
+    let strip = classic;
     apply_notch_hit_region(ctx.hwnd, x, y, w, h, r, ear, classic, strip, ctx.dpi_scale);
 }
 
@@ -1399,22 +1404,20 @@ fn update_union_hit_region(ctx: &AppCtx) {
 
 fn window_px_to_page_dip(ctx: &AppCtx, px: f32, py: f32) -> (f32, f32) {
     let scale = ctx.size_scale;
+    let eff = ctx.dpi_scale * scale;
     let (win_w_dip, _) = fixed_window_dip(scale);
-    let page_x = (win_w_dip - PAGE_SURF_W * scale) * 0.5;
-    let top_y = top_dip(ctx.state.settings.notch_style != "Floating");
-    let dx = px / ctx.dpi_scale;
-    let dy = py / ctx.dpi_scale;
-    ((dx - page_x) / scale, (dy - top_y) / scale)
+    let page_x_px = surface_origin_px(win_w_dip, PAGE_SURF_W, ctx.dpi_scale, scale);
+    let top_y_px = (top_dip(ctx.state.settings.notch_style != "Floating") * ctx.dpi_scale).round();
+    ((px - page_x_px) / eff, (py - top_y_px) / eff)
 }
 
 fn window_px_to_compact_dip(ctx: &AppCtx, px: f32, py: f32) -> (f32, f32) {
     let scale = ctx.size_scale;
+    let eff = ctx.dpi_scale * scale;
     let (win_w_dip, _) = fixed_window_dip(scale);
-    let compact_x = (win_w_dip - COMPACT_SURF_W * scale) * 0.5;
-    let top_y = top_dip(ctx.state.settings.notch_style != "Floating");
-    let dx = px / ctx.dpi_scale;
-    let dy = py / ctx.dpi_scale;
-    ((dx - compact_x) / scale, (dy - top_y) / scale)
+    let compact_x_px = surface_origin_px(win_w_dip, COMPACT_SURF_W, ctx.dpi_scale, scale);
+    let top_y_px = (top_dip(ctx.state.settings.notch_style != "Floating") * ctx.dpi_scale).round();
+    ((px - compact_x_px) / eff, (py - top_y_px) / eff)
 }
 
 fn sync_lyrics_timer(ctx: &AppCtx) {
@@ -3173,6 +3176,8 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                                 ctx.sm.collapse();
                                 sync_compact_kind_animated(ctx);
                                 sync_lyrics_timer(ctx);
+                                ctx.compact_dirty = true;
+                                sync_dirty_surfaces(ctx);
                                 start_animation(ctx);
                                 if ctx.keyboard_focused {
                                     ctx.keyboard_focused = false;
@@ -3255,7 +3260,9 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                                 dirty = true;
                             }
                             if dirty {
-                                ctx.compact_dirty = true;
+                                if !ctx.sm.is_expanded() {
+                                    ctx.compact_dirty = true;
+                                }
                                 ctx.page_dirty = true;
                                 sync_dirty_surfaces(ctx);
                             }
@@ -3413,9 +3420,18 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
 
                         let exp_h = expanded_geom(ctx.sm.expanded_kind).h;
                         let nav_w = (ctx.state.settings.enabled_pages.len() as f32 * 27.0 + 42.0) * 0.5;
-                        let new_dots_hov = ctx.sm.is_expanded() && ctx.state.settings.show_page_icons_on_hover
-                            && (lx - PAGE_SURF_W * 0.5).abs() <= nav_w
-                            && ly >= exp_h - 20.0 && ly <= exp_h + notch::geometry::NAV_EXTRA_H;
+                        let dx_center = (lx - PAGE_SURF_W * 0.5).abs();
+                        let new_dots_hov = if !ctx.sm.is_expanded() || !ctx.state.settings.show_page_icons_on_hover {
+                            false
+                        } else if ctx.rt.dots_hovered {
+                            dx_center <= nav_w + 10.0
+                                && ly >= exp_h - 26.0
+                                && ly <= exp_h + notch::geometry::NAV_EXTRA_H + 6.0
+                        } else {
+                            dx_center <= nav_w
+                                && ly >= exp_h - 18.0
+                                && ly <= exp_h + notch::geometry::NAV_EXTRA_H
+                        };
                         if new_dots_hov != ctx.rt.dots_hovered {
                             ctx.rt.dots_hovered = new_dots_hov;
                             ctx.sm.set_dots_hovered(new_dots_hov);
@@ -3433,15 +3449,19 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                         }
 
                         if ctx.sm.is_expanded() {
-                            let new_hov = if expanded_hits_interactive(&ctx.sm) {
+                            let new_hov = if ctx.sm.open_spring.pos >= 0.995 && expanded_hits_interactive(&ctx.sm) {
                                 ctx.hits.iter().position(|h| h.contains(lx, ly))
                             } else {
                                 None
                             };
                             if new_hov != ctx.hovered_hit_idx {
+                                let need_redraw = hit_has_hover_visual(&ctx.hits, ctx.hovered_hit_idx)
+                                    || hit_has_hover_visual(&ctx.hits, new_hov);
                                 ctx.hovered_hit_idx = new_hov;
-                                ctx.page_dirty = true;
-                                sync_dirty_surfaces(ctx);
+                                if need_redraw {
+                                    ctx.page_dirty = true;
+                                    sync_dirty_surfaces(ctx);
+                                }
                             }
                         }
 
@@ -3491,7 +3511,8 @@ unsafe extern "system" fn notch_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, l
                         }
                         ctx.rt.hover_x = -100.0;
                         ctx.rt.hover_y = -100.0;
-                        if ctx.hovered_hit_idx.take().is_some() && ctx.sm.is_expanded() {
+                        let prev_hov = ctx.hovered_hit_idx.take();
+                        if hit_has_hover_visual(&ctx.hits, prev_hov) && ctx.sm.is_expanded() {
                             ctx.page_dirty = true;
                             sync_dirty_surfaces(ctx);
                         }

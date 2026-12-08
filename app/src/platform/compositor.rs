@@ -32,6 +32,16 @@ pub const COMPACT_SURF_H: f32 = 72.0;
 pub const PAGE_SURF_W: f32 = 648.0;
 pub const PAGE_SURF_H: f32 = 280.0;
 
+pub fn surface_px_size(w_dip: f32, h_dip: f32, eff_scale: f32) -> (f32, f32) {
+    ((w_dip * eff_scale).round().max(8.0), (h_dip * eff_scale).round().max(8.0))
+}
+
+pub fn surface_origin_px(win_w_dip: f32, surf_w_dip: f32, dpi_scale: f32, size_scale: f32) -> f32 {
+    let win_w_px = (win_w_dip * dpi_scale).round();
+    let (surf_w_px, _) = surface_px_size(surf_w_dip, 8.0, dpi_scale * size_scale);
+    ((win_w_px - surf_w_px) * 0.5).round()
+}
+
 pub fn color_argb(a: u8, r: u8, g: u8, b: u8) -> Color {
     Color { A: a, R: r, G: g, B: b }
 }
@@ -166,30 +176,25 @@ impl NotchCompositor {
         tint_visual.SetIsVisible(false)?;
         notch_container.Children()?.InsertAtTop(&tint_visual)?;
 
+        let (compact_w_px, compact_h_px) = surface_px_size(COMPACT_SURF_W, COMPACT_SURF_H, eff_scale);
+        let (page_w_px, page_h_px) = surface_px_size(PAGE_SURF_W, PAGE_SURF_H, eff_scale);
+
         let compact_surface = gfx.create_surface(&graphics_device, COMPACT_SURF_W, COMPACT_SURF_H, eff_scale)?;
-        let compact_visual = make_surface_visual(
-            &compositor,
-            &compact_surface,
-            COMPACT_SURF_W * eff_scale,
-            COMPACT_SURF_H * eff_scale,
-        )?;
+        let compact_visual = make_surface_visual(&compositor, &compact_surface, compact_w_px, compact_h_px)?;
         notch_container.Children()?.InsertAtTop(&compact_visual)?;
 
         let page_a_surface = gfx.create_surface(&graphics_device, PAGE_SURF_W, PAGE_SURF_H, eff_scale)?;
-        let page_a_visual =
-            make_surface_visual(&compositor, &page_a_surface, PAGE_SURF_W * eff_scale, PAGE_SURF_H * eff_scale)?;
+        let page_a_visual = make_surface_visual(&compositor, &page_a_surface, page_w_px, page_h_px)?;
         page_a_visual.SetOpacity(0.0)?;
         notch_container.Children()?.InsertAtTop(&page_a_visual)?;
 
         let page_b_surface = gfx.create_surface(&graphics_device, PAGE_SURF_W, PAGE_SURF_H, eff_scale)?;
-        let page_b_visual =
-            make_surface_visual(&compositor, &page_b_surface, PAGE_SURF_W * eff_scale, PAGE_SURF_H * eff_scale)?;
+        let page_b_visual = make_surface_visual(&compositor, &page_b_surface, page_w_px, page_h_px)?;
         page_b_visual.SetOpacity(0.0)?;
         notch_container.Children()?.InsertAtTop(&page_b_visual)?;
 
         let blur_surface = gfx.create_surface(&graphics_device, PAGE_SURF_W, PAGE_SURF_H, eff_scale)?;
-        let blur_visual =
-            make_surface_visual(&compositor, &blur_surface, PAGE_SURF_W * eff_scale, PAGE_SURF_H * eff_scale)?;
+        let blur_visual = make_surface_visual(&compositor, &blur_surface, page_w_px, page_h_px)?;
         blur_visual.SetOpacity(0.0)?;
         notch_container.Children()?.InsertAtTop(&blur_visual)?;
 
@@ -260,20 +265,20 @@ impl NotchCompositor {
         let x_dip = (win_w_dip - w_dip) * 0.5;
         let top_dip = if classic { 0.0 } else { 8.0 };
 
-        let left_px = (x_dip * s).round();
+        let left_px = x_dip * s;
         let top_px = (top_dip * s).round();
-        let w_px = (w_dip * s).round();
-        let h_px = (h_dip * s).round();
+        let w_px = w_dip * s;
+        let h_px = h_dip * s;
         let r_px = (r_dip * s).max(1.0);
         let ear_px = (ear_dip * s).max(2.0);
 
         let key = (
-            (left_px * 10.0) as i32,
-            (top_px * 10.0) as i32,
-            (w_px * 10.0) as i32,
-            (h_px * 10.0) as i32,
-            (r_px * 10.0) as i32,
-            (ear_px * 10.0) as i32,
+            (left_px * 20.0).round() as i32,
+            (top_px * 20.0).round() as i32,
+            (w_px * 20.0).round() as i32,
+            (h_px * 20.0).round() as i32,
+            (r_px * 20.0).round() as i32,
+            (ear_px * 20.0).round() as i32,
             classic,
         );
         if self.last_geom_key == Some(key) {
@@ -333,38 +338,37 @@ impl NotchCompositor {
         let s = self.dpi_scale;
         let sc_mult = self.size_scale;
         let eff = s * sc_mult;
-        let top_y = if classic { 0.0 } else { 8.0 };
+        let top_y_px = (if classic { 0.0 } else { 8.0 } * s).round();
 
-        let compact_w_scaled = COMPACT_SURF_W * sc_mult;
-        let compact_x = (win_w_dip - compact_w_scaled) * 0.5;
-        let c_scale = lerp(1.0, 0.94, open_t) * live_scale_ratio.clamp(0.5, 1.5);
-        let compact_dy = lerp(0.0, 4.0 * sc_mult, open_t);
+        let (compact_w_px, _) = surface_px_size(COMPACT_SURF_W, COMPACT_SURF_H, eff);
+        let compact_x_px = surface_origin_px(win_w_dip, COMPACT_SURF_W, s, sc_mult);
+        let ratio = live_scale_ratio.clamp(0.5, 1.5);
+        let base_scale = if (ratio - 1.0).abs() < 0.001 { 1.0 } else { ratio };
         let _ = self.compact_visual.SetCenterPoint(Vector3 {
-            X: (COMPACT_SURF_W * 0.5) * eff,
+            X: (compact_w_px * 0.5).round(),
             Y: 0.0,
             Z: 0.0,
         });
         let _ = self.compact_visual.SetScale(Vector3 {
-            X: c_scale,
-            Y: c_scale,
+            X: base_scale,
+            Y: base_scale,
             Z: 1.0,
         });
         let _ = self.compact_visual.SetOffset(Vector3 {
-            X: compact_x * s,
-            Y: (top_y + compact_dy) * s,
+            X: compact_x_px,
+            Y: top_y_px,
             Z: 0.0,
         });
 
-        let compact_op = 1.0 - smoothstep(0.0, 0.30, open_t);
-        let page_op = smoothstep(0.28, 0.82, open_t);
-        let scale = lerp(0.94, 1.0, open_t) * live_scale_ratio.clamp(0.5, 1.5);
-        let offset_y = lerp(-8.0 * sc_mult, 0.0, open_t);
+        let compact_op = 1.0 - smoothstep(0.0, 0.26, open_t);
+        let page_op = smoothstep(0.18, 0.76, open_t);
+        let scale = base_scale;
 
         let _ = self.compact_visual.SetOpacity(compact_op);
 
-        let surf_w_scaled = PAGE_SURF_W * sc_mult;
-        let page_x = (win_w_dip - surf_w_scaled) * 0.5;
-        let cp = Vector3 { X: (PAGE_SURF_W * 0.5) * eff, Y: 0.0, Z: 0.0 };
+        let (page_w_px, _) = surface_px_size(PAGE_SURF_W, PAGE_SURF_H, eff);
+        let page_x_px = surface_origin_px(win_w_dip, PAGE_SURF_W, s, sc_mult);
+        let cp = Vector3 { X: (page_w_px * 0.5).round(), Y: 0.0, Z: 0.0 };
         let sc = Vector3 { X: scale, Y: scale, Z: 1.0 };
         let _ = self.page_a_visual.SetCenterPoint(cp);
         let _ = self.page_b_visual.SetCenterPoint(cp);
@@ -373,66 +377,65 @@ impl NotchCompositor {
         let _ = self.page_b_visual.SetScale(sc);
         let _ = self.blur_visual.SetScale(sc);
 
-        let blur_op = if motion_blur && open_t > 0.01 && open_t < 0.99 {
-            page_op * (1.0 - smoothstep(0.40, 1.0, open_t))
+        let blur_op = if motion_blur && open_t > 0.01 && open_t < 0.68 {
+            page_op * (1.0 - smoothstep(0.22, 0.68, open_t))
         } else {
             0.0
         };
-        let sharp_mult = if motion_blur && open_t < 0.99 {
-            smoothstep(0.40, 1.0, open_t)
+        let sharp_mult = if motion_blur && open_t < 0.68 {
+            smoothstep(0.22, 0.68, open_t)
         } else {
             1.0
         };
 
-        let slide_span = page_w_dip * 0.36;
+        let slide_span_px = page_w_dip * 0.36 * s;
+        let page_y_px = top_y_px;
         if let Some(off) = scrub_offset {
             if page_b_slide {
                 let dir = if off >= 0.0 { 1.0 } else { -1.0 };
                 let t = off.abs().clamp(0.0, 1.0);
-                let ax = page_x - dir * t * slide_span;
-                let bx = page_x + dir * (1.0 - t) * slide_span;
-                let _ = self.page_a_visual.SetOffset(Vector3 { X: ax * s, Y: (top_y + offset_y) * s, Z: 0.0 });
-                let _ = self.page_b_visual.SetOffset(Vector3 { X: bx * s, Y: (top_y + offset_y) * s, Z: 0.0 });
+                let ax = page_x_px - dir * t * slide_span_px;
+                let bx = page_x_px + dir * (1.0 - t) * slide_span_px;
+                let _ = self.page_a_visual.SetOffset(Vector3 { X: ax, Y: page_y_px, Z: 0.0 });
+                let _ = self.page_b_visual.SetOffset(Vector3 { X: bx, Y: page_y_px, Z: 0.0 });
                 let _ = self.page_a_visual.SetOpacity(page_op * sharp_mult * (1.0 - t * 0.85));
                 let _ = self.page_b_visual.SetOpacity(page_op * sharp_mult * t);
             } else {
                 // Edge rubber-band feedback when no neighbor exists in scrub direction
-                let ax = page_x - off * page_w_dip * 0.16;
-                let _ = self.page_a_visual.SetOffset(Vector3 { X: ax * s, Y: (top_y + offset_y) * s, Z: 0.0 });
+                let ax = page_x_px - off * page_w_dip * 0.16 * s;
+                let _ = self.page_a_visual.SetOffset(Vector3 { X: ax, Y: page_y_px, Z: 0.0 });
                 let _ = self.page_a_visual.SetOpacity(page_op * sharp_mult);
                 let _ = self.page_b_visual.SetOpacity(0.0);
             }
         } else if let Some(mt) = morph_fade_t {
             let t = mt.clamp(0.0, 1.0);
-            let sa = scale * lerp(1.0, 0.96, t);
-            let sb = scale * lerp(0.96, 1.0, t);
-            let _ = self.page_a_visual.SetScale(Vector3 { X: sa, Y: sa, Z: 1.0 });
-            let _ = self.page_b_visual.SetScale(Vector3 { X: sb, Y: sb, Z: 1.0 });
-            let _ = self.page_a_visual.SetOffset(Vector3 { X: page_x * s, Y: (top_y + offset_y) * s, Z: 0.0 });
-            let _ = self.page_b_visual.SetOffset(Vector3 { X: page_x * s, Y: (top_y + offset_y) * s, Z: 0.0 });
-            let _ = self.page_a_visual.SetOpacity(page_op * sharp_mult * (1.0 - t));
-            let _ = self.page_b_visual.SetOpacity(page_op * sharp_mult * t);
+            let out_op = 1.0 - smoothstep(0.0, 0.45, t);
+            let in_op = smoothstep(0.22, 0.92, t);
+            let _ = self.page_a_visual.SetOffset(Vector3 { X: page_x_px, Y: page_y_px, Z: 0.0 });
+            let _ = self.page_b_visual.SetOffset(Vector3 { X: page_x_px, Y: page_y_px, Z: 0.0 });
+            let _ = self.page_a_visual.SetOpacity(page_op * sharp_mult * out_op);
+            let _ = self.page_b_visual.SetOpacity(page_op * sharp_mult * in_op);
         } else if (page_b_slide && !scrub_canceling) || (scrub_canceling && slide_t > 0.001) {
             if scrub_canceling && !page_b_slide {
-                let ax = page_x - slide_dir * slide_t * page_w_dip * 0.16;
-                let _ = self.page_a_visual.SetOffset(Vector3 { X: ax * s, Y: (top_y + offset_y) * s, Z: 0.0 });
+                let ax = page_x_px - slide_dir * slide_t * page_w_dip * 0.16 * s;
+                let _ = self.page_a_visual.SetOffset(Vector3 { X: ax, Y: page_y_px, Z: 0.0 });
                 let _ = self.page_a_visual.SetOpacity(page_op * sharp_mult);
                 let _ = self.page_b_visual.SetOpacity(0.0);
             } else {
-                let ax = page_x - slide_dir * slide_t * slide_span;
-                let bx = page_x + slide_dir * (1.0 - slide_t) * slide_span;
-                let _ = self.page_a_visual.SetOffset(Vector3 { X: ax * s, Y: (top_y + offset_y) * s, Z: 0.0 });
-                let _ = self.page_b_visual.SetOffset(Vector3 { X: bx * s, Y: (top_y + offset_y) * s, Z: 0.0 });
+                let ax = page_x_px - slide_dir * slide_t * slide_span_px;
+                let bx = page_x_px + slide_dir * (1.0 - slide_t) * slide_span_px;
+                let _ = self.page_a_visual.SetOffset(Vector3 { X: ax, Y: page_y_px, Z: 0.0 });
+                let _ = self.page_b_visual.SetOffset(Vector3 { X: bx, Y: page_y_px, Z: 0.0 });
                 let _ = self.page_a_visual.SetOpacity(page_op * sharp_mult * (1.0 - slide_t * if scrub_canceling { 0.85 } else { 1.0 }));
                 let _ = self.page_b_visual.SetOpacity(page_op * sharp_mult * slide_t);
             }
         } else {
-            let _ = self.page_a_visual.SetOffset(Vector3 { X: page_x * s, Y: (top_y + offset_y) * s, Z: 0.0 });
+            let _ = self.page_a_visual.SetOffset(Vector3 { X: page_x_px, Y: page_y_px, Z: 0.0 });
             let _ = self.page_a_visual.SetOpacity(page_op * sharp_mult);
             let _ = self.page_b_visual.SetOpacity(0.0);
         }
 
-        let _ = self.blur_visual.SetOffset(Vector3 { X: page_x * s, Y: (top_y + offset_y) * s, Z: 0.0 });
+        let _ = self.blur_visual.SetOffset(Vector3 { X: page_x_px, Y: page_y_px, Z: 0.0 });
         let _ = self.blur_visual.SetOpacity(blur_op);
     }
 
@@ -509,7 +512,7 @@ impl NotchCompositor {
         for (i, bar) in self.eq_bars.iter().enumerate() {
             let _ = bar.SetOffset(Vector3 {
                 X: (x0 + (i as f32) * 3.6 * sc) * s,
-                Y: y0 * s,
+                Y: (y0 * s).round(),
                 Z: 0.0,
             });
         }
@@ -555,37 +558,39 @@ impl NotchCompositor {
         self.fill_visual.SetSize(win_sz)?;
         self.backdrop_visual.SetSize(win_sz)?;
         self.tint_visual.SetSize(win_sz)?;
+        let (compact_w_px, compact_h_px) = surface_px_size(COMPACT_SURF_W, COMPACT_SURF_H, eff);
+        let (page_w_px, page_h_px) = surface_px_size(PAGE_SURF_W, PAGE_SURF_H, eff);
         self.compact_surface = gfx.create_surface(&self.graphics_device, COMPACT_SURF_W, COMPACT_SURF_H, eff)?;
         rebind_surface(
             &self.compositor,
             &self.compact_visual,
             &self.compact_surface,
-            COMPACT_SURF_W * eff,
-            COMPACT_SURF_H * eff,
+            compact_w_px,
+            compact_h_px,
         )?;
         self.page_a_surface = gfx.create_surface(&self.graphics_device, PAGE_SURF_W, PAGE_SURF_H, eff)?;
         rebind_surface(
             &self.compositor,
             &self.page_a_visual,
             &self.page_a_surface,
-            PAGE_SURF_W * eff,
-            PAGE_SURF_H * eff,
+            page_w_px,
+            page_h_px,
         )?;
         self.page_b_surface = gfx.create_surface(&self.graphics_device, PAGE_SURF_W, PAGE_SURF_H, eff)?;
         rebind_surface(
             &self.compositor,
             &self.page_b_visual,
             &self.page_b_surface,
-            PAGE_SURF_W * eff,
-            PAGE_SURF_H * eff,
+            page_w_px,
+            page_h_px,
         )?;
         self.blur_surface = gfx.create_surface(&self.graphics_device, PAGE_SURF_W, PAGE_SURF_H, eff)?;
         rebind_surface(
             &self.compositor,
             &self.blur_visual,
             &self.blur_surface,
-            PAGE_SURF_W * eff,
-            PAGE_SURF_H * eff,
+            page_w_px,
+            page_h_px,
         )?;
         self.last_geom_key = None;
         for bar in &self.eq_bars {
@@ -616,7 +621,7 @@ fn rebind_surface(
     h_px: f32,
 ) -> Result<()> {
     let brush: CompositionSurfaceBrush = compositor.CreateSurfaceBrushWithSurface(surface)?;
-    brush.SetStretch(CompositionStretch::Fill)?;
+    brush.SetStretch(CompositionStretch::None)?;
     visual.SetSize(Vector2 { X: w_px, Y: h_px })?;
     visual.SetBrush(&brush)?;
     Ok(())
@@ -676,6 +681,99 @@ mod tests {
                 eprintln!("Skipping Windows.UI.Composition smoke on headless CI: {e}");
             } else {
                 panic!("Windows.UI.Composition smoke failed: {e:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn surface_geometry_is_pixel_aligned_across_scales() {
+        for &size_scale in &[1.0f32, 1.15, 1.30, 1.50] {
+            let (win_w, _) = fixed_window_dip(size_scale);
+            assert_eq!(win_w.fract(), 0.0);
+            assert_eq!((win_w as i32) % 2, 0, "window width should be even at scale {size_scale}");
+            for &dpi in &[1.0f32, 1.25, 1.5] {
+                let eff = dpi * size_scale;
+                let (pw, ph) = surface_px_size(PAGE_SURF_W, PAGE_SURF_H, eff);
+                assert_eq!(pw.fract(), 0.0);
+                assert_eq!(ph.fract(), 0.0);
+                let page_x = surface_origin_px(win_w, PAGE_SURF_W, dpi, size_scale);
+                let compact_x = surface_origin_px(win_w, COMPACT_SURF_W, dpi, size_scale);
+                assert_eq!(page_x.fract(), 0.0);
+                assert_eq!(compact_x.fract(), 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn compositor_repeated_surface_draws_are_atlas_invariant() {
+        use crate::platform::gfx::{FontWeight, TextAlign};
+        use crate::ui::icons;
+
+        unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+        }
+        let opts = DispatcherQueueOptions {
+            dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        };
+        let _dq = unsafe { CreateDispatcherQueueController(opts) };
+        let gfx = GfxDevice::new().expect("GfxDevice");
+        let is_ci = std::env::var_os("CI").is_some();
+
+        let comp_res: Result<()> = (|| {
+            let comp = Compositor::new()?;
+            let interop: ICompositorInterop = comp.cast()?;
+            let c_gfx = unsafe { interop.CreateGraphicsDevice(&gfx.d2d_device)? };
+            let eff = 1.15f32;
+            let surf = gfx.create_surface(&c_gfx, PAGE_SURF_W, PAGE_SURF_H, eff)?;
+            let blur_surf = gfx.create_surface(&c_gfx, PAGE_SURF_W, PAGE_SURF_H, eff)?;
+
+            for i in 0..3 {
+                gfx.draw_to_surface(&surf, eff, |canvas| {
+                    canvas.fill_rounded_rect(126.0, 0.0, 396.0, 172.0, 28.0, rgba(16, 18, 24, 1.0));
+                    canvas.draw_fluent_icon(icons::SETTINGS, 150.0, 12.0, 24.0, 24.0, 13.0, rgba(255, 255, 255, 1.0));
+                    canvas.draw_text(
+                        &format!("Pomodoro {i}"),
+                        180.0,
+                        10.0,
+                        140.0,
+                        24.0,
+                        13.0,
+                        FontWeight::SemiBold,
+                        TextAlign::Left,
+                        false,
+                        rgba(255, 255, 255, 1.0),
+                    );
+                })?;
+            }
+            gfx.draw_blurred_to_surface(&blur_surf, PAGE_SURF_W, 172.0, eff, 6.0, |canvas| {
+                canvas.fill_rounded_rect(126.0, 0.0, 396.0, 172.0, 28.0, rgba(20, 24, 30, 1.0));
+                canvas.draw_text(
+                    "Mon 7 Dec 2026 11:45",
+                    220.0,
+                    12.0,
+                    160.0,
+                    24.0,
+                    13.0,
+                    FontWeight::Normal,
+                    TextAlign::Center,
+                    false,
+                    rgba(255, 255, 255, 1.0),
+                );
+            })?;
+
+            assert_eq!(gfx.cached_staging_counts(), (1, 1));
+            gfx.trim_gpu_memory();
+            assert_eq!(gfx.cached_staging_counts(), (0, 0));
+            Ok(())
+        })();
+
+        if let Err(e) = comp_res {
+            if is_ci {
+                eprintln!("Skipping atlas invariance test on headless CI: {e}");
+            } else {
+                panic!("Atlas invariance test failed: {e:?}");
             }
         }
     }

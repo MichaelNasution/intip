@@ -1,5 +1,7 @@
 # Plan: Replika UI & Kehalusan Animasi Nusa untuk Intip (Rust native)
 
+> Historical brief. For current user and contributor information, see the [documentation index](../README.md).
+
 > Dokumen ini adalah brief untuk **Craft Anything**. Kerjakan **setelah** refactor dasar C# → Rust selesai dan `cargo build` lulus. Fokus plan ini hanya: **bentuk notch, layout UI, dan animasi**. Port fitur (lirik, sholat, shelf, dll.) menyusul di plan berikutnya.
 
 ## 1. Tujuan

@@ -615,7 +615,10 @@ pub fn draw_expanded_surface_at(
     let nav_t = rt.dots_hover_t.clamp(0.0, 1.0);
     let dots_y = surf_h - dots_h * 0.5 - 7.0 + 16.0 * nav_t;
     if !lyrics_split || rt.dots_hover_t > 0.02 {
-        draw_page_dots(canvas, state, rt, page_id, ox, dots_y, surf_w, dots_h, &mut hits);
+        let smooth_nav = nav_t > 0.005 && nav_t < 0.995;
+        canvas.with_no_snap_text(smooth_nav, || {
+            draw_page_dots(canvas, state, rt, page_id, ox, dots_y, surf_w, dots_h, &mut hits);
+        });
     }
 
     // Header fallback hit region goes LAST so page top-right toggles (Shelf, Clear, < Tasks) always win hit-testing
@@ -623,7 +626,7 @@ pub fn draw_expanded_surface_at(
         x: ox + 12.0,
         y: 0.0,
         w: surf_w - 24.0,
-        h: if lyrics_split { 14.0 } else { 30.0 },
+        h: if lyrics_split { 14.0 } else { bar_h },
         action: NotchAction::ToggleExpand,
     });
 

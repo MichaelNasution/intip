@@ -21,8 +21,8 @@ impl NotchGeom {
 
     pub fn scaled(self, scale: f32) -> Self {
         Self {
-            w: (self.w * scale).round(),
-            h: (self.h * scale).round(),
+            w: self.w * scale,
+            h: self.h * scale,
             radius: self.radius * scale,
             ear: self.ear * scale,
         }

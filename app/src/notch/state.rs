@@ -303,7 +303,7 @@ impl NotchStateMachine {
         let open_done = self.open_spring.step_open_close(dt, fast);
 
         let geom_params = if self.is_expanded() {
-            if self.open_spring.pos < 0.96 {
+            if self.open_spring.pos < 0.998 {
                 OPEN
             } else {
                 SNAP

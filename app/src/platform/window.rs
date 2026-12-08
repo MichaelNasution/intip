@@ -31,7 +31,8 @@ pub const SHADOW_PAD_DIP: f32 = 24.0;
 /// Must hold the widest mode (`644` DIP Todo+Calendar) and tallest mode (`276` DIP AskOverlay) plus ears/shadow/dots.
 pub fn fixed_window_dip(scale: f32) -> (f32, f32) {
     let s = scale.clamp(1.0, 1.6);
-    let w = (644.0 * s + 2.0 * (20.0 * s + SHADOW_PAD_DIP)).round().max(740.0);
+    let raw_w = (644.0 * s + 2.0 * (20.0 * s + SHADOW_PAD_DIP)).round().max(740.0) as i32;
+    let w = (raw_w + (raw_w & 1)) as f32;
     let h = (276.0 * s + SHADOW_PAD_DIP + 28.0).round().max(328.0);
     (w, h)
 }
@@ -291,14 +292,14 @@ pub fn apply_notch_hit_region(
             let _ = CombineRgn(rgn, rgn, strip, RGN_OR);
             let _ = DeleteObject(strip);
         }
-        let _ = SetWindowRgn(hwnd, rgn, true);
+        let _ = SetWindowRgn(hwnd, rgn, false);
     }
 }
 
 pub fn set_empty_hit_region(hwnd: HWND) {
     unsafe {
         let empty = CreateRectRgn(0, 0, 0, 0);
-        let _ = SetWindowRgn(hwnd, empty, true);
+        let _ = SetWindowRgn(hwnd, empty, false);
     }
 }
 

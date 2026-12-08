@@ -54,8 +54,8 @@ pub fn draw(
         state.clipboard_history.iter().any(|c| !c.is_pinned)
     };
     if can_clear {
-        let cx = tog_x - 48.0;
-        let cw = 42.0;
+        let cx = x + 42.0;
+        let cw = 36.0;
         let hov = hit_hover(rt, cx, tog_y, cw, tog_h);
         canvas.fill_rounded_rect(
             cx,
@@ -91,7 +91,7 @@ pub fn draw(
     let last_page = count.saturating_sub(1) / 3;
     let page = rt.shelf_page.min(last_page);
     if last_page > 0 {
-        let cx = x + 40.0;
+        let cx = x + if can_clear { 82.0 } else { 42.0 };
         for (slot, label, target) in [(0, icons::CHEVRON_LEFT, page.saturating_sub(1)), (1, icons::CHEVRON_RIGHT, (page + 1).min(last_page))] {
             let bx = cx + slot as f32 * 22.0;
             canvas.draw_fluent_icon(label, bx, tog_y, 20.0, tog_h, 10.0, if target == page { ThemeTokens::text_muted() } else { ThemeTokens::text_primary() });

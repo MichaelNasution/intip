@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -12,9 +12,9 @@ use windows::UI::Composition::{CompositionDrawingSurface, CompositionGraphicsDev
 use windows::Win32::Foundation::{BOOL, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
-    D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW,
-    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
-    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
+    D2D1_COMPOSITE_MODE_SOURCE_COPY, D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
+    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     CLSID_D2D1GaussianBlur, D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1BitmapBrush1,
@@ -25,13 +25,13 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
     D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_CAP_STYLE_ROUND,
     D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, D2D1_COLOR_SPACE_SRGB, D2D1_DASH_STYLE_DASH,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP,
+    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_LINEAR,
-    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_MAP_OPTIONS_READ, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
-    D2D1_STROKE_STYLE_PROPERTIES1, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_MAP_OPTIONS_READ,
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
@@ -163,6 +163,8 @@ pub struct GfxDevice {
     text_formats: RefCell<HashMap<TextFormatKey, IDWriteTextFormat>>,
     offscreen_brush: RefCell<Option<ID2D1SolidColorBrush>>,
     album_cache: RefCell<Option<AlbumArtGpuCache>>,
+    staging_bitmaps: RefCell<HashMap<(u32, u32), ID2D1Bitmap1>>,
+    blur_bitmaps: RefCell<HashMap<(u32, u32), ID2D1Bitmap1>>,
 }
 
 fn detect_icon_font(dwrite: &IDWriteFactory) -> &'static str {
@@ -227,12 +229,16 @@ impl GfxDevice {
             text_formats: RefCell::new(HashMap::with_capacity(32)),
             offscreen_brush: RefCell::new(None),
             album_cache: RefCell::new(None),
+            staging_bitmaps: RefCell::new(HashMap::with_capacity(4)),
+            blur_bitmaps: RefCell::new(HashMap::with_capacity(4)),
         })
     }
 
     /// Trims D2D internal caches, DXGI temporary surfaces, and OS working set during idle.
     pub fn trim_gpu_memory(&self) {
         *self.album_cache.borrow_mut() = None;
+        self.staging_bitmaps.borrow_mut().clear();
+        self.blur_bitmaps.borrow_mut().clear();
         unsafe {
             self.d2d_device.ClearResources(0);
             if let Ok(dxgi3) = self.d3d_device.cast::<IDXGIDevice3>() {
@@ -265,75 +271,55 @@ impl GfxDevice {
         )
     }
 
-    /// Draws once into a cached Windows.UI.Composition surface in DIP coordinates.
-    pub fn draw_to_surface<F, R>(&self, surface: &CompositionDrawingSurface, dpi_scale: f32, f: F) -> Result<R>
-    where
-        F: FnOnce(&D2dCanvas<'_>) -> R,
-    {
-        let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
-        let mut offset = POINT::default();
-        let ctx: ID2D1DeviceContext = unsafe { interop.BeginDraw(None, &mut offset)? };
-        unsafe {
-            let dpi = 96.0 * dpi_scale;
-            ctx.SetDpi(dpi, dpi);
-            ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            let tx = Matrix3x2::translation(offset.x as f32 / dpi_scale, offset.y as f32 / dpi_scale);
-            ctx.SetTransform(&tx);
-            ctx.Clear(Some(&rgba(0, 0, 0, 0.0)));
-        }
-        let local_brush = RefCell::new(None);
-        let canvas = D2dCanvas {
-            ctx: &ctx,
-            factory: &self.d2d_factory,
-            dwrite: &self.dwrite,
-            round_stroke: &self.round_stroke,
-            dashed_stroke: &self.dashed_stroke,
-            icon_font: self.icon_font,
-            text_formats: &self.text_formats,
-            solid_brush: &local_brush,
-            album_cache: Some(&self.album_cache),
-        };
-        let res = f(&canvas);
-        unsafe {
-            interop.EndDraw()?;
-        }
-        Ok(res)
-    }
-
-    /// Draws content once to an offscreen bitmap and blurs it via CLSID_D2D1GaussianBlur
-    /// into `blur_surface` so motion blur sharpens smoothly on GPU with zero per-frame redraws.
-    pub fn draw_blurred_to_surface<F>(
+    fn get_or_create_staging_bitmap(
         &self,
-        blur_surface: &CompositionDrawingSurface,
-        w_dip: f32,
-        h_dip: f32,
-        dpi_scale: f32,
-        std_dev_dip: f32,
-        f: F,
-    ) -> Result<()>
-    where
-        F: FnOnce(&D2dCanvas<'_>),
-    {
-        let px_w = (w_dip * dpi_scale).round().max(8.0) as u32;
-        let px_h = (h_dip * dpi_scale).round().max(8.0) as u32;
-        let dpi = 96.0 * dpi_scale;
+        cache: &RefCell<HashMap<(u32, u32), ID2D1Bitmap1>>,
+        px_w: u32,
+        px_h: u32,
+    ) -> Result<ID2D1Bitmap1> {
+        let key = (px_w.max(8), px_h.max(8));
+        if let Some(existing) = cache.borrow().get(&key).cloned() {
+            return Ok(existing);
+        }
         let props = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
                 alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
             },
-            dpiX: dpi,
-            dpiY: dpi,
+            dpiX: 96.0,
+            dpiY: 96.0,
             bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
             ..Default::default()
         };
         let bmp: ID2D1Bitmap1 = unsafe {
             self.offscreen_ctx
-                .CreateBitmap(D2D_SIZE_U { width: px_w, height: px_h }, None, 0, &props)?
+                .CreateBitmap(D2D_SIZE_U { width: key.0, height: key.1 }, None, 0, &props)?
         };
+        cache.borrow_mut().insert(key, bmp.clone());
+        Ok(bmp)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_staging_counts(&self) -> (usize, usize) {
+        (self.staging_bitmaps.borrow().len(), self.blur_bitmaps.borrow().len())
+    }
+
+    /// Draws once at fixed (0, 0) origin into an offscreen staging bitmap and blits 1:1 raw pixels
+    /// into the Composition surface so DWM atlas offset changes never shift text/icon snapping.
+    pub fn draw_to_surface<F, R>(&self, surface: &CompositionDrawingSurface, dpi_scale: f32, f: F) -> Result<R>
+    where
+        F: FnOnce(&D2dCanvas<'_>) -> R,
+    {
+        let sz = surface.Size()?;
+        let px_w = sz.Width.round().max(8.0) as u32;
+        let px_h = sz.Height.round().max(8.0) as u32;
+        let staging_bmp = self.get_or_create_staging_bitmap(&self.staging_bitmaps, px_w, px_h)?;
+
+        let dpi = 96.0 * dpi_scale;
         unsafe {
-            self.offscreen_ctx.SetTarget(&bmp);
+            self.offscreen_ctx.SetTarget(&staging_bmp);
             self.offscreen_ctx.SetDpi(dpi, dpi);
+            self.offscreen_ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             self.offscreen_ctx.BeginDraw();
             self.offscreen_ctx.SetTransform(&Matrix3x2::identity());
             self.offscreen_ctx.Clear(Some(&rgba(0, 0, 0, 0.0)));
@@ -348,31 +334,102 @@ impl GfxDevice {
             text_formats: &self.text_formats,
             solid_brush: &self.offscreen_brush,
             album_cache: Some(&self.album_cache),
+            no_snap_text: Cell::new(false),
         };
-        f(&canvas);
-        unsafe {
-            self.offscreen_ctx.EndDraw(None, None)?;
+        let res = f(&canvas);
+        let end_res = unsafe {
+            let r = self.offscreen_ctx.EndDraw(None, None);
             self.offscreen_ctx.SetTarget(None);
-        }
+            self.offscreen_ctx.SetDpi(96.0, 96.0);
+            r
+        };
+        end_res?;
 
-        let interop: ICompositionDrawingSurfaceInterop = blur_surface.cast()?;
+        let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut offset = POINT::default();
         let ctx: ID2D1DeviceContext = unsafe { interop.BeginDraw(None, &mut offset)? };
         unsafe {
-            ctx.SetDpi(dpi, dpi);
-            let tx = Matrix3x2::translation(offset.x as f32 / dpi_scale, offset.y as f32 / dpi_scale);
-            ctx.SetTransform(&tx);
-            ctx.Clear(Some(&rgba(0, 0, 0, 0.0)));
-            if let Ok(effect) = ctx.CreateEffect(&CLSID_D2D1GaussianBlur) {
-                effect.SetInput(0, &bmp, true);
-                let sd = std_dev_dip.to_ne_bytes();
+            ctx.SetDpi(96.0, 96.0);
+            ctx.SetTransform(&Matrix3x2::identity());
+            let dst_pt = D2D_POINT_2F { x: offset.x as f32, y: offset.y as f32 };
+            let src_rc = D2D_RECT_F { left: 0.0, top: 0.0, right: px_w as f32, bottom: px_h as f32 };
+            ctx.DrawImage(
+                &staging_bmp,
+                Some(&dst_pt),
+                Some(&src_rc),
+                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                D2D1_COMPOSITE_MODE_SOURCE_COPY,
+            );
+            interop.EndDraw()?;
+        }
+        Ok(res)
+    }
+
+    /// Draws content once to an offscreen bitmap, blurs it via CLSID_D2D1GaussianBlur, and blits
+    /// 1:1 raw pixels into `blur_surface` with zero atlas offset drift.
+    pub fn draw_blurred_to_surface<F>(
+        &self,
+        blur_surface: &CompositionDrawingSurface,
+        _w_dip: f32,
+        _h_dip: f32,
+        dpi_scale: f32,
+        std_dev_dip: f32,
+        f: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(&D2dCanvas<'_>),
+    {
+        let surf_sz = blur_surface.Size()?;
+        let surf_w_px = surf_sz.Width.round().max(8.0) as u32;
+        let surf_h_px = surf_sz.Height.round().max(8.0) as u32;
+        let src_bmp = self.get_or_create_staging_bitmap(&self.staging_bitmaps, surf_w_px, surf_h_px)?;
+        let dst_bmp = self.get_or_create_staging_bitmap(&self.blur_bitmaps, surf_w_px, surf_h_px)?;
+
+        let dpi = 96.0 * dpi_scale;
+        unsafe {
+            self.offscreen_ctx.SetTarget(&src_bmp);
+            self.offscreen_ctx.SetDpi(dpi, dpi);
+            self.offscreen_ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            self.offscreen_ctx.BeginDraw();
+            self.offscreen_ctx.SetTransform(&Matrix3x2::identity());
+            self.offscreen_ctx.Clear(Some(&rgba(0, 0, 0, 0.0)));
+        }
+        let canvas = D2dCanvas {
+            ctx: &self.offscreen_ctx,
+            factory: &self.d2d_factory,
+            dwrite: &self.dwrite,
+            round_stroke: &self.round_stroke,
+            dashed_stroke: &self.dashed_stroke,
+            icon_font: self.icon_font,
+            text_formats: &self.text_formats,
+            solid_brush: &self.offscreen_brush,
+            album_cache: Some(&self.album_cache),
+            no_snap_text: Cell::new(false),
+        };
+        f(&canvas);
+        let src_end = unsafe {
+            let r = self.offscreen_ctx.EndDraw(None, None);
+            self.offscreen_ctx.SetTarget(None);
+            r
+        };
+        src_end?;
+
+        unsafe {
+            self.offscreen_ctx.SetTarget(&dst_bmp);
+            self.offscreen_ctx.SetDpi(96.0, 96.0);
+            self.offscreen_ctx.BeginDraw();
+            self.offscreen_ctx.SetTransform(&Matrix3x2::identity());
+            self.offscreen_ctx.Clear(Some(&rgba(0, 0, 0, 0.0)));
+            if let Ok(effect) = self.offscreen_ctx.CreateEffect(&CLSID_D2D1GaussianBlur) {
+                effect.SetInput(0, &src_bmp, true);
+                let sd = (std_dev_dip * dpi_scale).to_ne_bytes();
                 let _ = effect.SetValue(
                     D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
                     windows::Win32::Graphics::Direct2D::D2D1_PROPERTY_TYPE_FLOAT,
                     &sd,
                 );
                 if let Ok(out_img) = effect.GetOutput() {
-                    ctx.DrawImage(
+                    self.offscreen_ctx.DrawImage(
                         &out_img,
                         None,
                         None,
@@ -381,6 +438,31 @@ impl GfxDevice {
                     );
                 }
             }
+            let r = self.offscreen_ctx.EndDraw(None, None);
+            self.offscreen_ctx.SetTarget(None);
+            r?;
+        }
+
+        let interop: ICompositionDrawingSurfaceInterop = blur_surface.cast()?;
+        let mut offset = POINT::default();
+        let ctx: ID2D1DeviceContext = unsafe { interop.BeginDraw(None, &mut offset)? };
+        unsafe {
+            ctx.SetDpi(96.0, 96.0);
+            ctx.SetTransform(&Matrix3x2::identity());
+            let dst_pt = D2D_POINT_2F { x: offset.x as f32, y: offset.y as f32 };
+            let src_rc = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: surf_w_px as f32,
+                bottom: surf_h_px as f32,
+            };
+            ctx.DrawImage(
+                &dst_bmp,
+                Some(&dst_pt),
+                Some(&src_rc),
+                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                D2D1_COMPOSITE_MODE_SOURCE_COPY,
+            );
             interop.EndDraw()?;
         }
         Ok(())
@@ -444,6 +526,7 @@ impl GfxDevice {
             text_formats: &self.text_formats,
             solid_brush: &self.offscreen_brush,
             album_cache: Some(&self.album_cache),
+            no_snap_text: Cell::new(false),
         };
         f(&canvas);
         unsafe {
@@ -514,6 +597,7 @@ impl GfxDevice {
             text_formats: &self.text_formats,
             solid_brush: &self.offscreen_brush,
             album_cache: Some(&self.album_cache),
+            no_snap_text: Cell::new(false),
         };
         let out = f(&canvas);
         unsafe {
@@ -605,6 +689,7 @@ impl OffscreenFrameRenderer {
             text_formats: &gfx.text_formats,
             solid_brush: &gfx.offscreen_brush,
             album_cache: Some(&gfx.album_cache),
+            no_snap_text: Cell::new(false),
         };
         f(&canvas);
         unsafe {
@@ -761,6 +846,7 @@ impl WindowSwapSurface {
             text_formats: &gfx.text_formats,
             solid_brush: &self.solid_brush,
             album_cache: Some(&gfx.album_cache),
+            no_snap_text: Cell::new(false),
         };
         let res = f(&canvas);
         unsafe {
@@ -913,9 +999,16 @@ pub struct D2dCanvas<'a> {
     text_formats: &'a RefCell<HashMap<TextFormatKey, IDWriteTextFormat>>,
     solid_brush: &'a RefCell<Option<ID2D1SolidColorBrush>>,
     album_cache: Option<&'a RefCell<Option<AlbumArtGpuCache>>>,
+    no_snap_text: Cell<bool>,
 }
 
 impl<'a> D2dCanvas<'a> {
+    pub fn with_no_snap_text<R>(&self, enabled: bool, f: impl FnOnce() -> R) -> R {
+        let prev = self.no_snap_text.replace(enabled);
+        let out = f();
+        self.no_snap_text.set(prev);
+        out
+    }
     fn brush(&self, color: D2D1_COLOR_F) -> Result<ID2D1SolidColorBrush> {
         let existing = self.solid_brush.borrow().clone();
         if let Some(b) = existing {
@@ -1615,13 +1708,18 @@ impl<'a> D2dCanvas<'a> {
         if let Ok(b) = self.brush(color) {
             let wide: Vec<u16> = text.encode_utf16().collect();
             let r = rect_f(x, y, w, h);
+            let opts = if self.no_snap_text.get() {
+                D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP
+            } else {
+                D2D1_DRAW_TEXT_OPTIONS_CLIP
+            };
             unsafe {
                 self.ctx.DrawText(
                     &wide,
                     &fmt,
                     &r,
                     &b,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    opts,
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
             }

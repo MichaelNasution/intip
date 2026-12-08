@@ -4,7 +4,7 @@
 
 ## Evidence and boundaries
 
-The requested CURRENT_ARCHITECTURE.md, OPTIMIZATION_PLAN.md, FRONTEND_HANDOFF.md and MASTER_ROADMAP.md were not available in this checkout. Reconcile ownership and scheduling with them before implementation. The two [UI](PLAN-UI-ANIMASI.md) and [parity](PLAN-PARITY-NUSA.md) briefs are historical context, not a current architecture contract. The read-only reference at D:\Projects\Nusa-Remake\reference includes product/help material and executable metadata (1.3.2.0); the old briefs discuss 1.3.1. Do not treat those versions as interchangeable or their pixels/assets as goldens. INTIP is the baseline for its own design.
+The requested CURRENT_ARCHITECTURE.md, OPTIMIZATION_PLAN.md, FRONTEND_HANDOFF.md and MASTER_ROADMAP.md were not available in this checkout. Reconcile ownership and scheduling with them before implementation. The two [UI](plans/PLAN-UI-ANIMASI.md) and [parity](plans/PLAN-PARITY-NUSA.md) briefs are historical context, not a current architecture contract. The read-only reference at D:\Projects\Nusa-Remake\reference includes product/help material and executable metadata (1.3.2.0); the old briefs discuss 1.3.1. Do not treat those versions as interchangeable or their pixels/assets as goldens. INTIP is the baseline for its own design.
 
 **Observed pipeline:** Win32 messages in main.rs update runtime state and dispatch page actions. The notch state machine retargets geometry; Direct2D draws dirty compact/page surfaces and builds hit lists; the compositor transforms those surfaces. The window region expands for motion and is tightened on settle. Input ownership, content visibility, and the HWND region are therefore three distinct things.
 

@@ -1,5 +1,7 @@
 # Plan: Refactor Full Parity Tech Stack & UI Nusa untuk Intip (Windows 11, Native Rust, Zero Extra Crates)
 
+> Historical brief. For current user and contributor information, see the [documentation index](../README.md).
+
 ## Goal Description
 
 Menyamakan **tech stack**, **arsitektur rendering**, **integrasi sistem Windows**, **kehalusan animasi**, dan **tampilan UI** aplikasi **Intip** agar 100% setara dengan **Nusa v1.3.1.0** sebagai fondasi baseline yang bersih, cepat, dan gratis (open source), sebelum kita mengembangkan fitur yang melampaui Nusa di tahap berikutnya.
@@ -75,7 +77,7 @@ flowchart TD
 
 Menghapus `serde`, `serde_json`, `chrono` dan menyamakan fitur `windows = "0.58"` persis dengan `nusa.exe`, sekaligus menghapus duplikasi `gpu.rs`.
 
-#### [MODIFY] [Cargo.toml](file:///d:/college/CODE/ArtCraft/CraftAnything/intip/app/Cargo.toml)
+#### [MODIFY] [Cargo.toml](../../app/Cargo.toml)
 Hapus `serde`, `serde_json`, dan `chrono`. Hanya sisakan `windows = "0.58"` dengan fitur lengkap yang dipakai `nusa.exe`:
 ```toml
 [dependencies.windows]
@@ -107,10 +109,10 @@ features = [
 - `json_mini.rs` (~220 baris Rust `std`): parser/serializer JSON minimal yang aman (objek, array, string escape, number, bool) untuk `state.json` (kompatibel dengan data tersimpan yang sudah ada), LRCLIB API, OpenWeather/MET Norway API, Frankfurter/ER-API, dan MyMemory API tanpa `serde_json`.
 - `time_util.rs` (~160 baris Rust `std` + Win32 `GetLocalTime` / `SystemTimeToTzSpecificLocalTime`): fungsi tanggal (`YYYY-MM-DD`, nama hari/bulan, hari ke-N tahun untuk solar prayer math, tambah hari, format `HH:mm` dan `ddd d MMM yyyy`) tanpa `chrono`.
 
-#### [DELETE] [gpu.rs](file:///d:/college/CODE/ArtCraft/CraftAnything/intip/app/src/gpu.rs)
+#### [DELETE] `app/src/gpu.rs`
 Hapus file GPU duplikat; pindahkan jendela Settings untuk memakai `GfxDevice` + `Windows.UI.Composition` di `platform/gfx.rs`.
 
-#### [MODIFY] [gfx.rs](file:///d:/college/CODE/ArtCraft/CraftAnything/intip/app/src/platform/gfx.rs)
+#### [MODIFY] [gfx.rs](../../app/src/platform/gfx.rs)
 - Tambahkan `decode_image_bgra` via WIC `IWICImagingFactory` (`BitmapDecoder`) + `extract_dominant_color(bgra)` untuk menghasilkan album art `ID2D1Bitmap1` dan warna glow dominan Music page.
 - Tambahkan helper `draw_fluent_icon` (`Segoe Fluent Icons`) dan `CompositionDrawingSurface` target untuk Settings window.
 
@@ -120,7 +122,7 @@ Hapus file GPU duplikat; pindahkan jendela Settings untuk memakai `GfxDevice` + 
 
 Mewujudkan siluet notch Classic persis seperti `nusa.exe` di video referensi, mengembalikan drop shadow lembut, dan memperbaiki `size_scale`.
 
-#### [MODIFY] [geometry.rs](file:///d:/college/CODE/ArtCraft/CraftAnything/intip/app/src/notch/geometry.rs)
+#### [MODIFY] [geometry.rs](../../app/src/notch/geometry.rs)
 - Perbarui dimensi target sesuai pengukuran video Nusa (`TOKENS.md`):
   - Closed: `160 x 34` DIP (`r = 14`, `ear = 16`)
   - Minimal: `150 x 30` DIP (`r = 14`, `ear = 15`)
@@ -129,7 +131,7 @@ Mewujudkan siluet notch Classic persis seperti `nusa.exe` di video referensi, me
   - Expanded Music + Lyrics: `520 x 202` DIP (`r = 30`, `ear = 17`)
 - Tambahkan transisi morph horizontal yang mulus (`400 <-> 520` DIP) ketika tombol Lyrics ditekan.
 
-#### [MODIFY] [compositor.rs](file:///d:/college/CODE/ArtCraft/CraftAnything/intip/app/src/platform/compositor.rs)
+#### [MODIFY] [compositor.rs](../../app/src/platform/compositor.rs)
 - **Siluet Classic dengan Telinga Cekung (`CompositionPathGeometry`):**
   Buat path Direct2D `ID2D1PathGeometry` dari `d2d_factory.CreatePathGeometry()` dan bungkus ke `CompositionPath` (`IGeometrySource2D` via `windows::Graphics::IGeometrySource2D` / `CreatePathGeometryWithPath`) untuk `CompositionGeometricClip`:
   - Di mode `Classic`, sudut atas melengkung keluar via Bezier kubik `(left - ear, 0) -> (left, ear)` dan `(right, ear) -> (right + ear, 0)` sehingga menyatu mulus ke tepi atas layar persis seperti frame Nusa.
@@ -138,7 +140,7 @@ Mewujudkan siluet notch Classic persis seperti `nusa.exe` di video referensi, me
 - **Ambient Album Glow Visual:** tambahkan layer gradien halus di dalam `notch_container` (di atas fill `#000000`, di bawah teks/kontrol) yang aktif saat album art tersedia pada halaman Music.
 - **Dukungan `size_scale` (`100/115/130/150%`):** skala penuh jendela, surface, dan koordinat mouse hit-test tanpa clipping.
 
-#### [MODIFY] [window.rs](file:///d:/college/CODE/ArtCraft/CraftAnything/intip/app/src/platform/window.rs) & [main.rs](file:///d:/college/CODE/ArtCraft/CraftAnything/intip/app/src/main.rs)
+#### [MODIFY] [window.rs](../../app/src/platform/window.rs) & [main.rs](../../app/src/main.rs)
 - Hitung region `SetWindowRgn` mencakup telinga cekung Classic (`x - ear` pada strip atas) dan ukuran `size_scale`.
 - Tambahkan drag slider/scrubber di `WM_MOUSEMOVE` (`SetCapture`/`ReleaseCapture`) untuk volume dan seek posisi lagu.
 - Pecah handler action & system tray ke `app_actions.rs` dan `tray.rs`.
